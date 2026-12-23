@@ -1,48 +1,131 @@
 # Feedforward-Reconstruction
 
-[观看或下载会议室漫游视频](video/room-tour.mp4) · 1080p · 30 fps · 40 秒 · 无字幕、无音轨
+[会议室漫游视频](video/room-tour.mp4) · 1920 × 1080 · 30 fps · 40 秒 · 无字幕、无音轨
 
-本项目使用 Insta360 X5 与 Livox MID-360 的同步采集数据重建室内场景。主实验用 MapAnything 比较纯 RGB 与稀疏深度辅助的前馈重建。扩展部分利用扫描轨迹和局部曲面拟合改善几何，再对当前房间做 3D Gaussian Splatting 优化。视频开头从点云切换到高斯渲染，随后沿八段虚拟相机轨迹漫游。
+从 Insta360 X5 双镜头视频、IMU 和 Livox MID-360 扫描恢复室内场景。主实验把相同的 RGB 视图用于两组 MapAnything 前馈推理，A 仅用 RGB，B 额外使用支持视图上的稀疏深度。留出视图的深度只用于评测。扩展实验单列扫描轨迹辅助几何和逐场景 3D Gaussian Splatting 优化。
 
-## 源码入口
+## 从哪里读代码
 
-- [主重建流程](Room3D/reproduce/run.py) 包括采集解码、同步、标定、位姿估计、前馈推理与点云融合。
-- [高分辨率几何与 3DGS](Room3D_HD/code/run.py) 包含训练、评估和模型导出。渲染器见 [PyTorch 投影](Room3D_HD/code/raster.py) 与 [CUDA 光栅化](Room3D_HD/code/splat.cu)。
-- [无字版视频脚本](Room3D_HD/code/movie_clean.py) 使用 [相机轨迹](Room3D_HD/code/tour.py) 和 FFmpeg 的 NVENC 编码器。
+先看 [CLI](src/room_recon/cli.py)，再按调用顺序看 [前馈流程](src/room_recon/feedforward/pipeline.py) 和 [高清几何与高斯训练流程](src/room_recon/gaussian/pipeline.py)。旧文件名见 [完整迁移表](docs/migration.md)。
 
-## 本地运行
+```text
+├── pyproject.toml               包元数据、依赖与 room-recon 命令
+├── setup.py                     映射独立的源码、配置与上游目录
+├── requirements*.txt            CPU 与 GPU 环境的锁定版本
+├── configs/mapanything/          模型配置、权重版本和 SHA-256
+├── third_party/mapanything/      上游源码、许可与配色资源
+├── src/room_recon/
+│   ├── cli.py                   参数解析与输入校验
+│   ├── runtime.py               各阶段的输入、输出与进程隔离
+│   ├── sensor/                  解码、时钟同步、选帧、雷达里程计与跨段标定
+│   ├── feedforward/             视图划分、A/B 推理、TSDF 融合与 E 扩展
+│   ├── hd_geometry/             840 px 推理、位姿回灌、MLS、细节筛选与共识
+│   ├── gaussian/                CUDA 光栅化、训练、梯度分裂与检查点
+│   ├── evaluation/              留出评测、消融、标定稳定性与快照复核
+│   └── visualization/           点云与高斯查看器、相机轨迹和视频渲染
+├── tests/                       包导入、命令帮助与外部数据回归
+└── video/room-tour.mp4          唯一随库发布的成片
+```
 
-以下命令从仓库根目录执行，适用于 Windows x64、PowerShell、Python 3.13.5。需要 NVIDIA 驱动、CUDA Toolkit 12.9、Visual Studio 2022 Build Tools、FFmpeg 和 ffprobe。编译脚本默认使用 RTX 4060 Laptop 对应的 sm_89，其他环境请先检查架构与 MSVC 路径。
+1. [采集解码](src/room_recon/sensor/decode_capture.py) → [时钟同步](src/room_recon/sensor/synchronize_clocks.py) → [雷达里程计](src/room_recon/sensor/lidar_odometry.py) → [外参拟合](src/room_recon/sensor/fit_extrinsics.py) → [跨段检验](src/room_recon/sensor/validate_extrinsics.py)。104318 用于拟合，104938 用于跨段检查与复测，105440 用于主场景。
+2. [生成视图](src/room_recon/feedforward/split_views.py) → [MapAnything A/B](src/room_recon/feedforward/mapanything_inference.py) → [TSDF 融合](src/room_recon/feedforward/tsdf_fusion.py) → [对齐并导出](src/room_recon/feedforward/export_aligned_clouds.py)。启用 `--showcase` 后另做上下裁切、E 点云和 [留出时刻隔离](src/room_recon/feedforward/holdout_split.py)。
+3. [840 px 分组推理](src/room_recon/hd_geometry/infer_840px_groups.py) → [深度融合](src/room_recon/hd_geometry/fuse_840px_depth.py) → [高斯初始化](src/room_recon/hd_geometry/colorize_gaussian_seeds.py)。第一轮高斯训练后用修正位姿重新着色，另导出去浮层对照。扫描表面经 [MLS 局部拟合](src/room_recon/hd_geometry/fit_mls_surface.py)，第三轮后结合高斯颜色和跨尺度支持生成米制点云与覆盖对照。
+4. [高斯优化](src/room_recon/gaussian/optimize_gaussians.py) 使用 [PyTorch 投影](src/room_recon/gaussian/cuda_rasterizer.py) 和 [CUDA 光栅化](src/room_recon/gaussian/splat.cu)。前两轮后分别按梯度分裂，第四轮增加反向镜头和局部裁切。沿用开发集选定的 `g4_mid`，导出查看器和 [无字漫游](src/room_recon/visualization/render_tour.py)。
+
+## 安装
+
+以下命令在仓库根目录的 Windows PowerShell 中运行。本地验证使用 CPython 3.13.5、RTX 4060 Laptop、PyTorch 2.6.0+cu124、CUDA Toolkit 12.9 和 Visual Studio 2022 Build Tools 的 x64 MSVC。解码和渲染还需要 PATH 中的 ffprobe 与 FFmpeg，视频编码依赖 h264_nvenc。仅看视频无需安装。
 
 ```powershell
 python -m venv .venv
 $py = ".\.venv\Scripts\python.exe"
+$rr = ".\.venv\Scripts\room-recon.exe"
+& $py -m pip install -e .
+& $rr --help
+```
+
+以上可运行 CPU 快照核验。完整重建、全量导入和视频渲染还需下列 GPU 依赖。未使用的上游训练及 GUI 组件无需安装。
+
+```powershell
 & $py -m pip install torch==2.6.0 torchvision==0.21.0 --index-url https://download.pytorch.org/whl/cu124
-& $py -m pip install -r Room3D/reproduce/requirements-gpu.txt
+& $py -m pip install -r requirements-gpu.txt
 & $py -m pip install --no-deps uniception==0.1.7
-& .\Room3D_HD\code\build.cmd
-& $py -I -B Room3D/reproduce/run.py download --out weights
+& $rr build-cuda --arch sm_89
+& $rr check-cuda
 ```
 
-原始数据、权重、训练检查点、预计算点云与实验快照单独保管。完整训练需要原始采集。将下方 F:/ 换成包含 20261205_104318_multi、20261205_104938_multi 和 20261205_105440_multi 三个目录的父目录。每次运行应指定新的空输出目录。
+`build-cuda` 会编译并自检，`check-cuda` 可独立重跑前向与梯度检查。其他架构请调整 `--arch`。入口也可以写成 `python -m room_recon`。各命令接收路径参数，子进程由 CLI 配置，无需手工设置环境变量。
+
+## 从采集或缓存重建
+
+原始采集、完整缓存、模型权重、训练检查点和交付快照均需另备。此处用 `work/` 作为仓库内已忽略的输出目录。每次选新目录，避免覆盖历史结果。下列路径均可替换为绝对路径。
 
 ```powershell
-& $py -I -B Room3D/reproduce/run.py from-raw --raw F:/ --model weights --showcase --out raw-run
-& $py -I -B Room3D_HD/code/run.py train --cache raw-run/data --model weights --out hd-run
+& $rr download --out weights
 ```
 
-高斯模型与视频输出到 hd-run/generated。单独重渲染需要 raw-run/clouds/E_expanded.ply、hd-run/g4_mid.npz 和编译好的 splat.dll。
+若已有匹配 [模型清单](configs/mapanything/manifest.json) 的 `model.safetensors`，直接将其所在目录传给 `--model`。以下两条输入路线任选其一。
+
+**原始采集**的父目录应包含 `20261205_104318_multi`、`20261205_104938_multi` 和 `20261205_105440_multi`。保留原始双轨 INSV 与雷达文件。
 
 ```powershell
-$env:PYTHONPATH = "$PWD\Room3D\reproduce\src;$PWD\Room3D\reproduce\vendor"
-$env:BASE = "$PWD\raw-run"
-$env:PLUS = "$PWD\hd-run"
-$env:PROD = "$PWD\outputs"
-& $py -B Room3D_HD/code/movie_clean.py g4_mid
+$run = "work/raw-run"
+& $rr from-raw --raw F:/ --model weights --showcase --out $run
 ```
 
-原工程的 hashes、verify 等离线复核模式另需完整实验快照与对应清单。观看仓库中的视频无需安装依赖。
+**本地缓存**使用上次完整运行的 `data/`，三个序列目录中须包含已解码的传感器数据、`laser.bin`、帧表和原始双镜头 JPEG。复用解码结果后，重新计算同步、里程计、标定和模型预测。精简快照缺少这些输入。
 
-## 上游组件
+```powershell
+$run = "work/cache-run"
+& $rr from-cache --cache D:/captures/decoded/data --model weights --showcase --out $run
+```
 
-[MapAnything 代码](https://github.com/facebookresearch/map-anything) 使用随附的 [Apache 2.0 许可](Room3D/reproduce/vendor/LICENSE)。[模型权重](https://huggingface.co/facebook/map-anything) 按 CC BY-NC 4.0 使用。具体版本及校验值见 [模型清单](Room3D/reproduce/model/manifest.json)。
+只做 A/B 可省略 `--showcase`。后续高清几何与高斯训练需要该选项生成的 `data/holdout`、`data/survey`、额外视图、`clouds/E_expanded.ply` 和 `evidence/placement.json`。传给 `--run` 的是包含这三类子目录的运行根目录。
+
+```powershell
+& $rr train --run $run --model weights --out work/hd-run
+```
+
+训练工作目录保留 `g4_mid.npz`，成品位于 `work/hd-run/generated/`，包括 `HD_metric.ply`、`HD_mls.ply`、`HD_consensus.ply`、`Room_GS.ply`、离线漫游页面与 `room-tour.mp4`。量测使用米制点云，三维高斯用于外观渲染。
+
+## 单独重渲染
+
+准备好训练检查点和开场点云后，执行一条命令即可。无需原始采集、MapAnything 权重或外部快照。输出应为新文件。
+
+```powershell
+& $rr render-tour --checkpoint work/hd-run/g4_mid.npz --cloud "$run/clouds/E_expanded.ply" --out work/rerender.mp4
+```
+
+## 使用外部快照离线复核
+
+以下命令仅适用于另行保存的交付快照。每个需要存档的命令都要求显式指定 `--snapshot`。主快照含 `reproduce/data/`、`clouds/` 和 `evidence/`，扩展快照含 `results/` 和对应 PLY。两者可放在不同位置。只有 `hashes` 需要目录内的 `SHA256SUMS.txt`。核验输出写在快照之外。
+
+```powershell
+$main = "D:/archive/Room3D"
+$hd = "D:/archive/Room3D_HD"
+$cache = "D:/captures/decoded/data"
+$checkpoint = "D:/training/g4_mid.npz"
+& $rr hashes --snapshot $main
+& $rr hashes --snapshot $hd
+& $rr verify --snapshot $main --out work/check-main
+& $rr verify-hd --snapshot $main --hd-snapshot $hd --out work/check-hd
+& $rr replay --snapshot $main --hd-snapshot $hd
+& $rr evaluate-checkpoint --snapshot $main --hd-snapshot $hd --cache $cache --checkpoint $checkpoint --out work/check-g4
+```
+
+- `verify` 在 CPU 上复算主实验、标定、消融、时刻稳定性和 E 的留出评估。`verify-hd` 复算 58 个机位的图像指标及三份几何结果。
+- `replay` 从导出的高斯 PLY 重新渲染整图。`evaluate-checkpoint` 从训练检查点复评，额外检查包含 `pool`、`front`、`rear` 的完整缓存与 44 个留出时刻。共同有效区域 SSIM 与整图 SSIM 的掩膜不同。
+- 其他快照命令包括 `validate-3d`、`texture`、`atlas`、`fit`、`stability`、`export`、`infer`、`extend`、`sensitivity` 和 `color-ablation`。使用 `& $rr <命令> --help` 查看额外参数。`atlas` 还需原快照中的 `figures/`。`color-ablation` 需要相同顶点顺序的 `joint10.ply`。颜色消融、深度干预和标定稳定性分析均在 `evaluation/`，不参与最终视频的渲染。
+
+## 测试
+
+```powershell
+& $py -I -B -m unittest discover -s tests -v
+& $py -I -B tests/run_regression.py --snapshot $main --hd-snapshot $hd --cache $cache --checkpoint $checkpoint --video video/room-tour.mp4 --out work/regression
+```
+
+第一条检查项目全量导入、所有子命令帮助、缺参处理、资源及开场投影。第二条要求本机 CUDA 工具链和前述外部输入，使用全新输出目录，重新编译并严格比较 58 张 RGB 数组、三份深度汇总和视频 SHA-256。跨驱动或编码器版本的 MP4 字节可能不同，应进一步核对解码帧。完整训练与固定检查点回归是两项独立工作。
+
+## 上游代码与权重
+
+[MapAnything](https://github.com/facebookresearch/map-anything) 的源码和 [Apache 2.0 许可](third_party/mapanything/LICENSE) 随库保留。[模型权重](https://huggingface.co/facebook/map-anything) 的使用遵循 CC BY-NC 4.0。

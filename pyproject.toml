@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "room-recon"
+version = "0.2.0"
+description = "Feed-forward indoor reconstruction, scan-assisted geometry and Gaussian splatting"
+readme = "README.md"
+license-files = ["third_party/mapanything/LICENSE"]
+requires-python = ">=3.11"
+dynamic = ["dependencies"]
+
+[project.scripts]
+room-recon = "room_recon.cli:main"
+
+[tool.setuptools.dynamic]
+dependencies = {file = ["requirements.txt"]}
+
+[tool.setuptools.package-data]
+"room_recon.gaussian" = ["*.cu", "*.cmd"]
+"room_recon.visualization" = ["*.html"]
+"room_recon.configs" = ["*.json"]
+"mapanything" = ["**/*.npz"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+src = ["src"]
+extend-exclude = ["third_party", ".local"]
