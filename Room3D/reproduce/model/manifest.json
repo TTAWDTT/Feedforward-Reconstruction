@@ -1,0 +1,8 @@
+{
+  "repository": "facebook/map-anything",
+  "revision": "a1d87e9086706fb9974f3be5a3e3a0ca5401c5aa",
+  "license": "cc-by-nc-4.0",
+  "sha256": "981f060c64664dff3272b5f5a823d350abe71a2f144444db4cfc325f3ed5a3a0",
+  "config_sha256": "65701d09d99ed37a21d295f0d138978b3d584ab3bccdbcb4a2853da212b676c5",
+  "upstream_commit": "b9e220cd778b8559e8a868a553bc6890e684ae94"
+}

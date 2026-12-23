@@ -1,0 +1,43 @@
+from tour import *
+import csv
+from photos3d import render,RADIUS,F as focal
+from render import loadply
+BASE=Path(os.environ.get('BASE','outputs/Room3D'))
+def scores(tag,phase='test'):
+    params=load(tag)[0]
+    x,c=loadply(BASE/'clouds/E_expanded.ply')
+    cams=read(F/(phase+'_camera.json'));refs=np.load(F/(phase+'_ref.npz'))['rgb']
+    a=list(csv.DictReader((Path(os.getenv('ROOM_TEXTURE',BASE/'evidence'))/('projection_'+phase+'.csv')).open(encoding='utf-8-sig')))
+    out=D/(tag+'_'+phase);out.mkdir(exist_ok=True)
+    rec=[];raw=[]
+    for j,(meta,ref) in enumerate(zip(cams,refs)):
+        key='%03d_%d'%(meta['index'],meta['stream'])
+        assert a[2*j]['view']==a[2*j+1]['view']==key
+        cam=np.asarray(meta['pose'],'f')
+        old,z=render(x,c,cam,focal,RADIUS)
+        mask=z<1.e5
+        inside=cv2.erode(mask.astype('u1'),np.ones((11,11),'u1'),borderType=cv2.BORDER_CONSTANT,borderValue=0)>0
+        record=dict(key=key,area=float(mask.mean()),projected_mae=float(a[2*j+1]['mae']),projected_ssim=float(a[2*j+1]['ssim']))
+        frame=splat(params,T(cam),504,378,focal)[0][:,:,:3]
+        actual=torch.clamp(frame*255+.5,0,255).byte().cpu().numpy()
+        raw.append(actual)
+        for im,k in [(old,'E'),(actual,'GS')]:
+            diff=im.astype('f')-ref
+            record[k+'_ssim']=float(structural(im,ref)[inside].mean())
+            record[k+'_mae']=float(abs(diff).mean(-1)[mask].mean())
+            record[k+'_psnr']=float(10*np.log10(255**2/np.mean(diff[mask]**2)))
+            record[k+'_full_ssim']=float(structural(im,ref).mean())
+            cv2.imwrite(str(out/(key+'_'+k+'.jpg')),im[:,:,::-1],[cv2.IMWRITE_JPEG_QUALITY,97])
+        assert abs(record['E_ssim']-float(a[2*j]['ssim']))<1e-4
+        cv2.imwrite(str(out/(key+'_real.jpg')),ref[:,:,::-1],[cv2.IMWRITE_JPEG_QUALITY,97])
+        rec.append(record)
+    res={k:float(np.mean([r[k] for r in rec])) for k in rec[0] if k!='key'}
+    for k in ['projected','E']:
+        res['wins_ssim_'+k]=sum(r['GS_ssim']>r[k+'_ssim'] for r in rec)
+        res['wins_mae_'+k]=sum(r['GS_mae']<r[k+'_mae'] for r in rec)
+    save(out/'summary.json',dict(tag=tag,phase=phase,results=res,views=rec))
+    np.savez_compressed(out/'raw.npz',rgb=np.stack(raw))
+    with (out/'scores.csv').open('w',encoding='utf8',newline='') as h:
+        w=csv.DictWriter(h,fieldnames=rec[0]);w.writeheader();w.writerows(rec)
+    print(tag,phase,res)
+if __name__=='__main__':scores(*sys.argv[1:])

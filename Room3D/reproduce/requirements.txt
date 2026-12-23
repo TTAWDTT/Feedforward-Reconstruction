@@ -1,0 +1,7 @@
+# CPU-only metric, calibration and volume replay. Tested with CPython 3.13.5 on Windows.
+numpy==2.1.3
+scipy==1.15.3
+opencv-python==4.13.0.92
+numba==0.61.0
+llvmlite==0.44.0
+plyfile==1.1.5

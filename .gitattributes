@@ -1,0 +1,6 @@
+*.mp4 binary
+*.npz binary
+*.py text eol=lf
+*.cu text eol=lf
+*.cmd text eol=crlf
+*.json -text

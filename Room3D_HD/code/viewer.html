@@ -1,0 +1,198 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>室内光场 · 会议室高斯漫游</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#f7f4ed;background:#10171b;font:14px/1.55 "Microsoft YaHei",sans-serif}button,select{color:inherit;font:inherit;border:0;background:transparent;cursor:pointer}button:focus-visible,select:focus-visible{outline:2px solid #d3ee92}button:hover{color:#ceef92}header,nav,#bottom,.line{display:flex;align-items:center;gap:12px}header{padding:0 3%;height:74px;border-bottom:1px solid #334046;justify-content:space-between}h1{font-size:18px;margin:0;font-weight:600;letter-spacing:.08em}small,#status,sub{font:11px Consolas,monospace;letter-spacing:.11em;color:#b4c5c9}nav button{padding:11px 16px;color:#b9c7c9}button.on{background:#304439;color:#ddf6a9;border-radius:6px}#room,#check{max-width:2400px;margin:auto}#stage{position:relative;height:calc(100dvh - 236px);min-height:350px;overflow:hidden;background:#19242b}canvas,#still{width:100%;height:100%;display:block;touch-action:none;cursor:grab;object-fit:cover}canvas:active{cursor:grabbing}#stage:after{position:absolute;content:"";inset:0;pointer-events:none;background:linear-gradient(transparent 78%,#071012a8)}[hidden]{display:none!important}#caption{position:absolute;z-index:1;left:3%;bottom:22px;pointer-events:none;text-shadow:0 1px 8px #0009}#caption b{font-size:23px;display:block}#status{color:#fff}#tools{position:absolute;z-index:1;right:3%;bottom:22px;background:#0a141ad9;padding:7px;border:1px solid #ffffff26;border-radius:10px}#tools button{padding:7px 12px}#strip{display:grid;grid-template-columns:repeat(8,minmax(120px,1fr));overflow:auto;gap:10px;padding:15px 3% 8px}#strip button{border:2px solid transparent;height:88px;border-radius:7px;position:relative;overflow:hidden;padding:0}#strip .on{border-color:#cced92}#strip img{width:100%;height:100%;object-fit:cover}#strip span{position:absolute;bottom:0;left:0;width:100%;text-align:left;padding:19px 7px 5px;background:linear-gradient(transparent,#041117db);font-size:13px}#bottom{color:#a9bbc2;font-size:13px;padding:4px 3%;justify-content:space-between}#check{padding:2vh 3%}#check h2{font-size:clamp(21px,2vw,36px);margin:10px 0 2px}p{color:#bacbd1;margin:8px 0 17px}em{color:#cfeb9c;font-style:normal}#panel{display:grid;grid-template-columns:minmax(0,1fr) 290px;gap:3vw;max-width:1600px;margin:auto}#wipe{position:relative;max-width:100%;aspect-ratio:4/3;max-height:65vh;overflow:hidden;border-radius:8px;margin:auto;width:min(86vh,100%)}#wipe img,#seek{position:absolute;inset:0;width:100%;height:100%}#wipe span{position:absolute;top:14px;left:14px;padding:5px 10px;background:#081119ce;border-radius:5px}#wipe span+span{right:14px;left:auto}#seek{opacity:0;cursor:ew-resize;margin:0}#bar{position:absolute;height:100%;width:2px;background:white;left:50%}#bar:before{content:'‹  ›';position:absolute;top:50%;transform:translate(-50%,-50%);white-space:pre;background:white;color:#222;border-radius:50%;padding:8px}aside button,select{border:1px solid #445459;border-radius:6px;background:#1c292e;padding:7px 11px}aside .line{flex-wrap:wrap;gap:7px;margin:12px 0}#stats{border-collapse:collapse;width:100%;margin-top:20px}td,th{font:14px/2.65 Consolas,"Microsoft YaHei",sans-serif;text-align:right;border-bottom:1px solid #39474d}td:first-child,th:first-child{text-align:left}tr:last-child td{color:#ceee98}#help{max-width:min(470px,90vw);padding:28px;background:#17232a;color:white;border:1px solid #48565c;border-radius:12px}#help::backdrop{background:#0b151bc2}
+@media(max-width:830px){header{height:65px;gap:4px}header small,#counter{display:none}nav{gap:3px}nav button{padding:8px;font-size:13px}h1{font-size:16px}#panel{display:block}#stage{height:calc(100dvh - 212px)}#caption{bottom:75px}#strip button{height:74px}#bottom{font-size:11px}#tools{bottom:12px}#wipe{max-height:unset}#bottom span:last-child{display:none}#strip{grid-template-columns:repeat(8,115px)}}
+</style>
+<header><div><h1>会议室漫游</h1><small>ROOM  /  GAUSSIAN SPLATTING</small></div><nav><button id="toRoom" class="on">实时三维</button><button id="toCheck">实拍对照</button><button id="about">说明</button></nav><small id="counter"></small></header>
+<main id="room"><div id="stage"><img id="still" hidden alt="高斯渲染静态预览"><canvas id="scene"></canvas><div id="caption"><div id="status">正在载入本地点云</div><b id="name"></b></div><div id="tools"><button id="play">自动漫游</button><button id="reset">复位</button><button id="minus">−</button><button id="plus">＋</button><button id="big">全屏</button></div></div>
+<div id="strip"></div><div id="bottom"><span>拖动转头　滚轮变焦　W A S D 移动　数字键 1–8 切换机位</span><span>扫描辅助 · 逐场景训练 · 离线 WebGL 2</span></div></main>
+<main id="check" hidden><div id="panel"><div><h2>同一机位，四种画面</h2><p id="mean"></p><div id="wipe"><img id="right" alt="新高斯渲染"><img id="left" alt="对照图"><i id="bar"></i><span id="lhs"></span><span id="rhs">3DGS</span><input id="seek" type="range" min="0" max="100" value="50" aria-label="左右对照分割线"></div></div>
+<aside><h3>留出机位</h3><div class="line"><button id="prev">←</button><select id="which" aria-label="选择机位"></select><button id="next">→</button></div>
+<div class="line"><button data-j="0">实拍</button><button data-j="1">原点色</button><button data-j="3">投影纹理</button></div>
+<div class="line"><button id="showLeft">仅左图</button><button id="both">分屏</button><button id="showRight">仅高斯</button></div>
+<button id="jump" class="on">从这个机位进入三维 →</button>
+<div class="line"><button data-key="089_1">桌下椅腿</button><button data-key="052_0">逆光</button><button id="worst">改善最少</button></div><table id="stats"></table><p>拖动分割线看细节。按左右键换机位。MAE 越低越好，SSIM 越高越好。</p><p>29 个拍摄时刻，双镜头共 58 张。对照页展示的是离线渲染。数值在压缩前、E 的可见区域上计算。三维模型共享雷达轨迹。</p></aside></div></main>
+<dialog id="help"><b>关于这间会议室</b><p>实时画面来自 327 张透视图训练的三维高斯。每个高斯都有独立的中心、方向、尺度、透明度，以及随观察方向变化的颜色。模型由排除留出时间窗的扫描点初始化，属于额外的场景优化实验。</p><p>移动时可用 Q、E 升降，R 复位。建议在采集路线附近观察。桌下遮挡、窗外和贴近物体时仍可能出现空洞、漂浮点或重影。若设备无法实时绘制，改用静态预览。</p><button id="close">关闭</button></dialog>
+<script>
+'use strict';
+const $=s=>document.getElementById(s),all=q=>[...document.querySelectorAll(q)],data=/*PAYLOAD*/;
+const names=['会议区','屏幕侧','桌面','窗边','休息区','隔架','回望','全景'],c=$('scene'),gl=c.getContext('webgl2',{alpha:false,antialias:false,preserveDrawingBuffer:true,powerPreference:'high-performance'});
+const sub=(a,b)=>a.map((x,i)=>x-b[i]),add=(a,b,s=1)=>a.map((x,i)=>x+s*b[i]),unit=a=>a.map(x=>x/Math.hypot(...a)),bound=(v,a,b)=>Math.min(b,Math.max(a,v));
+let idx=0,eye,yaw,pitch,fov,worker,program,order,n,busy=false,queued=null,auto=false,ready=false,fail=false,t0=0,pointer=null;
+let testAt=-1,roll=0;
+function choose(i){
+ testAt=-1;roll=0;
+ idx=(i+8)%8;
+ const [e,t,f]=data.poses[idx],v=unit(sub(t,e));
+ eye=e.slice();yaw=Math.atan2(v[1],v[0]);pitch=Math.asin(v[2]);fov=f;t0=performance.now();
+ $('name').textContent=names[idx];$('still').src=data.photos[idx];
+ all('#strip button').forEach((b,j)=>{b.classList.toggle('on',j===idx);b.setAttribute('aria-pressed',j===idx)});
+ $('strip').children[idx].scrollIntoView({block:'nearest',inline:'nearest'});draw()
+}
+names.forEach((name,j)=>{const b=document.createElement('button');b.innerHTML='<img alt="" src="'+data.photos[j]+'"><span>0'+(j+1)+'　'+name+'</span>';b.onclick=()=>{stop();choose(j)};$('strip').append(b)});
+function fallback(e){
+ fail=true;stop();c.hidden=true;$('still').hidden=false;$('status').textContent='静态预览 · 需要 WebGL 2';for(let s of ['minus','plus','play'])$(s).disabled=true;console.warn(String(e))
+}
+function sortWorker(){
+ let xyz,count,depth,offsets;
+ onmessage=ev=>{
+   if(ev.data.xyz){xyz=ev.data.xyz;count=xyz.length/3;depth=new Int32Array(count);offsets=new Uint32Array(32768);return}
+   const {eye:e,fw:f}=ev.data;offsets.fill(0);
+   let n=0;
+   for(let i=0,j=0;i<count;i++,j+=3){
+     const d=(xyz[j]-e[0])*f[0]+(xyz[j+1]-e[1])*f[1]+(xyz[j+2]-e[2])*f[2];
+     if(d<=.18){depth[i]=-1;continue}
+     const k=Math.max(0,32767-((d*2500)|0));depth[i]=k;offsets[k]++;n++
+   }
+   let start=0;for(let i=0;i<32768;i++){const q=offsets[i];offsets[i]=start;start+=q}
+   const ids=new Uint32Array(n);for(let i=0;i<count;i++){const k=depth[i];if(k>=0)ids[offsets[k]++]=i}
+   postMessage({ids,cam:ev.data},[ids.buffer]);
+ }
+}
+function init(){
+ if(!gl)throw Error('WebGL2');
+ const vs=`#version 300 es
+ precision highp float;precision highp int;
+ layout(location=0)in uint idx;
+ uniform highp sampler2D scene;
+ uniform vec3 eye,fw,rt,up;
+ uniform vec2 halfWH;
+ uniform float focal;
+ out vec2 delta;flat out vec4 color;
+ vec4 readAt(int j){return texelFetch(scene,ivec2(int(idx%512u)*6+j,int(idx/512u)),0);}
+ void main(){
+   vec4 v=readAt(0);vec3 p=v.xyz-eye;
+   float z=dot(p,fw);float f=focal/z;
+   vec2 pix=vec2(dot(p,rt),dot(p,up))*f;
+   if(z<=.18||any(greaterThan(abs(pix),halfWH+vec2(100.)))){gl_Position=vec4(3,3,2,1);return;}
+   vec4 q=readAt(1);vec3 s=readAt(2).xyz;
+   vec3 t=q.yzw;float w=q.x;
+   mat3 R=mat3(1.-2.*(t.y*t.y+t.z*t.z),2.*(t.x*t.y+w*t.z),2.*(t.x*t.z-w*t.y),
+   2.*(t.x*t.y-w*t.z),1.-2.*(t.x*t.x+t.z*t.z),2.*(t.y*t.z+w*t.x),
+   2.*(t.x*t.z+w*t.y),2.*(t.y*t.z-w*t.x),1.-2.*(t.x*t.x+t.y*t.y));
+   vec3 a=(((rt-pix.x/focal*fw)*f)*R)*s,b=(((up-pix.y/focal*fw)*f)*R)*s;
+   float xx=dot(a,a)+.25,xy=dot(a,b),yy=dot(b,b)+.25;
+   float l=sqrt(xx),m=xy/l;
+   vec2 corner=vec2((gl_VertexID&1)==0?-1.:1.,gl_VertexID<2?-1.:1.);
+   delta=corner*3.27;
+   vec2 off=vec2(l*delta.x,m*delta.x+sqrt(max(.001,yy-m*m))*delta.y);
+   gl_Position=vec4((pix+off)/halfWH,0,1);
+   vec4 c=readAt(3),d=readAt(4),e=readAt(5);vec3 dir=normalize(p);
+   color=vec4(clamp(c.rgb+vec3(dot(vec3(c.w,d.xy),dir),dot(vec3(d.zw,e.x),dir),dot(e.yzw,dir)),0.,1.),v.a);
+ }`;
+ const fs=`#version 300 es
+ precision highp float;
+ in vec2 delta;flat in vec4 color;out vec4 frag;
+ void main(){float a=color.a*exp(-.5*dot(delta,delta));if(a<.00392)discard;frag=vec4(color.rgb*a,a);}`;
+ program=gl.createProgram();
+ for(const [t,s] of [[gl.VERTEX_SHADER,vs],[gl.FRAGMENT_SHADER,fs]]){let h=gl.createShader(t);gl.shaderSource(h,s);gl.compileShader(h);if(!gl.getShaderParameter(h,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(h));gl.attachShader(program,h)}
+ gl.linkProgram(program);if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));
+ gl.useProgram(program);gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);gl.disable(gl.DEPTH_TEST);
+ const raw=atob('/*GAUSSIANS*/');n=raw.length/26;const rows=Math.ceil(n/512),tex=new Float32Array(rows*512*24),xyz=new Float32Array(n*3);
+ for(let i=0;i<n;i++){
+   const o=i*26,b=i*24,get=j=>raw.charCodeAt(o+j);
+   for(let j=0;j<3;j++){tex[b+j]=xyz[3*i+j]=(get(j*2)+256*get(j*2+1))/(j===1?6553.5:13107)-.5;tex[b+8+j]=Math.exp(get(6+j)/54-7);tex[b+12+j]=get(14+j)/190-.15}
+   tex[b+3]=get(13)/255;
+   let len=0;for(let j=0;j<4;j++)len+=(get(j+9)-128)**2;
+   for(let j=0;j<4;j++)tex[b+j+4]=(get(j+9)-128)/Math.sqrt(len);
+   for(let j=0;j<9;j++)tex[b+j+15]=(get(j+17)-128)/350
+ }
+ gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+ gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA32F,3072,rows,0,gl.RGBA,gl.FLOAT,tex);
+ order=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,order);gl.enableVertexAttribArray(0);gl.vertexAttribIPointer(0,1,gl.UNSIGNED_INT,4,0);gl.vertexAttribDivisor(0,1);
+ $('counter').textContent=n.toLocaleString('en-US')+' GAUSSIANS';
+ worker=new Worker(URL.createObjectURL(new Blob(['('+sortWorker.toString()+')()'],{type:'text/javascript'})));
+ worker.onerror=e=>fallback(e.message);worker.postMessage({xyz},[xyz.buffer]);
+ worker.onmessage=e=>{
+   const {ids,cam}=e.data;
+   busy=false;gl.bufferData(gl.ARRAY_BUFFER,ids,gl.DYNAMIC_DRAW);gl.viewport(0,0,c.width,c.height);gl.clearColor(.026,.033,.04,1);gl.clear(gl.COLOR_BUFFER_BIT);
+   const loc=k=>gl.getUniformLocation(program,k);
+   for(let k of ['eye','fw','rt','up'])gl.uniform3fv(loc(k),cam[k]);
+   gl.uniform2f(loc('halfWH'),c.width/2,c.height/2);gl.uniform1f(loc('focal'),(cam.test?Math.min(c.width,c.height*4/3):Math.max(c.width,c.height*1.18))/2/Math.tan(cam.fov*Math.PI/360));
+   gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,ids.length);
+   if(gl.getError()!==gl.NO_ERROR){fallback('graphics error');return}
+   $('status').textContent=(testAt<0?'0'+(idx+1)+'  /  08':list[testAt].key)+'    ·    3DGS    '+Math.round(cam.fov)+'°';ready=true;
+   if(queued){worker.postMessage(queued);busy=true;queued=null}
+ };
+}
+function axes(yaw,pitch){
+ const x=Math.cos(yaw),y=Math.sin(yaw),a=Math.sin(pitch),b=Math.cos(pitch);
+ return {fw:[x*b,y*b,a],rt:[y,-x,0],up:[-x*a,-y*a,b]}
+}
+function draw(dx=0,angle=0){
+ if(!worker||fail||$('room').hidden)return;
+ const ax=axes(yaw+angle,pitch);
+ if(roll){
+   const r=ax.rt,u=ax.up;
+   ax.rt=r.map((v,i)=>v*Math.cos(roll)+u[i]*Math.sin(roll));
+   ax.up=u.map((v,i)=>v*Math.cos(roll)-r[i]*Math.sin(roll))
+ }
+ const cam={eye:add(eye,ax.rt,dx),...ax,fov,test:testAt>=0};
+ if(busy)queued=cam;else{busy=true;worker.postMessage(cam)}
+}
+function resize(){
+ if($('room').hidden)return;
+ const ratio=Math.min(1.75,devicePixelRatio||1,2060/c.clientWidth);c.width=Math.round(c.clientWidth*ratio);c.height=Math.round(c.clientHeight*ratio);draw()
+}
+function stop(){auto=false;$('play').textContent='自动漫游'}
+function tick(){
+ if(!auto)return;
+ let v=(performance.now()-t0)/6800;
+ if(v>=1){choose(idx+1);v=0}
+ const u=.5-.5*Math.cos(Math.PI*v);
+ draw((u-.5)*.29,(u-.5)*.16);requestAnimationFrame(tick)
+}
+$('play').onclick=()=>{if(auto)stop();else{auto=true;$('play').textContent='暂停';t0=performance.now();tick()}};
+function zoom(delta){stop();fov=bound(fov+delta,36,112);draw()}
+$('plus').onclick=()=>zoom(-6);$('minus').onclick=()=>zoom(6);$('reset').onclick=()=>{stop();testAt>=0?jump(testAt):choose(idx)};
+$('big').onclick=()=>{if(document.fullscreenElement)document.exitFullscreen();else document.documentElement.requestFullscreen().catch(()=>{})};
+c.onpointerdown=e=>{stop();pointer=e;c.setPointerCapture(e.pointerId)};
+c.onpointermove=e=>{if(!pointer)return;yaw-=(e.clientX-pointer.clientX)*.003;pitch=bound(pitch+(e.clientY-pointer.clientY)*.003,-1.49,1.49);pointer=e;draw()};
+c.onpointerup=c.onpointercancel=()=>pointer=null;c.onwheel=e=>{e.preventDefault();zoom(e.deltaY*.042)};
+$('about').onclick=()=>$('help').showModal();$('close').onclick=()=>$('help').close();
+function page(trip){stop();$('room').hidden=!trip;$('check').hidden=trip;$('toRoom').classList.toggle('on',trip);$('toCheck').classList.toggle('on',!trip);if(trip)resize();else show(cur)}
+$('toRoom').onclick=()=>page(true);$('toCheck').onclick=()=>page(false);
+const list=data.scores.views,avg=data.scores.results;
+let cur=list.findIndex(v=>v.key==='089_1'),leftIndex=3;
+function jump(j){
+ stop();testAt=j;
+ const m=list[j].pose,col=k=>[m[0][k],m[1][k],m[2][k]],v=unit(col(2)),r=unit(col(0));
+ eye=col(3);yaw=Math.atan2(v[1],v[0]);pitch=Math.asin(v[2]);fov=101;
+ const zero=axes(yaw,pitch),dot=a=>a.reduce((sum,x,i)=>sum+x*r[i],0);
+ roll=Math.atan2(dot(zero.up),dot(zero.rt));
+ $('name').textContent='留出机位';$('still').src=data.views[j][2];
+ all('#strip button').forEach(b=>{b.classList.remove('on');b.setAttribute('aria-pressed',false)});
+ page(true)
+}
+$('jump').onclick=()=>jump(cur);
+list.forEach((r,i)=>$('which').add(new Option(r.key,i)));
+$('mean').innerHTML='58 张图的平均灰度 SSIM　投影纹理 '+avg.projected_ssim.toFixed(3)+'　→　<em>高斯 '+avg.GS_ssim.toFixed(3)+'</em>';
+function split(n){$('seek').value=n;$('left').style.clipPath='inset(0 '+(100-n)+'% 0 0)';$('bar').style.left=n+'%';$('bar').hidden=n==0||n==100;$('lhs').hidden=n==0;$('rhs').hidden=n==100}
+function show(j){
+ cur=(j+list.length)%list.length;const r=list[cur];$('which').value=cur;
+ $('left').src=data.views[cur][leftIndex];$('right').src=data.views[cur][2];
+ $('lhs').textContent=['实拍','原点色','','投影纹理'][leftIndex];
+ all('[data-j]').forEach(b=>b.classList.toggle('on',+b.dataset.j===leftIndex));
+ $('stats').innerHTML='<tr><th>当前视角</th><th>MAE ↓</th><th>SSIM ↑</th></tr>'+[['E','原点色'],['projected','投影纹理'],['GS','3DGS']].map(([k,l])=>'<tr><td>'+l+'</td><td>'+r[k+'_mae'].toFixed(2)+'</td><td>'+r[k+'_ssim'].toFixed(3)+'</td></tr>').join('');
+ split(50)
+}
+$('which').onchange=()=>show(+$('which').value);$('prev').onclick=()=>show(cur-1);$('next').onclick=()=>show(cur+1);$('seek').oninput=e=>split(+e.target.value);
+$('showLeft').onclick=()=>split(100);$('both').onclick=()=>split(50);$('showRight').onclick=()=>split(0);
+for(let b of all('[data-j]'))b.onclick=()=>{leftIndex=+b.dataset.j;show(cur)};
+for(let b of all('[data-key]'))b.onclick=()=>show(list.findIndex(r=>r.key===b.dataset.key));
+$('worst').onclick=()=>show(list.reduce((a,r,i)=>r.GS_ssim-r.projected_ssim<list[a].GS_ssim-list[a].projected_ssim?i:a,0));
+onkeydown=e=>{
+ if($('help').open||e.ctrlKey||e.altKey||e.metaKey||/INPUT|SELECT/.test(e.target.tagName))return;
+ let k=e.key.toLowerCase();
+ if($('room').hidden){if(k==='arrowleft')show(cur-1);if(k==='arrowright')show(cur+1);return}
+ stop();if(/^[1-8]$/.test(k))choose(+k-1);
+ if(k==='r')$('reset').click();if(k==='arrowleft')choose(idx-1);if(k==='arrowright')choose(idx+1);
+ if(['w','a','s','d','q','e'].includes(k)){
+ const a=axes(yaw,0);eye=add(eye,k==='w'||k==='s'?a.fw:k==='a'||k==='d'?a.rt:[0,0,1],['s','a','q'].includes(k)?-.064:.064);
+ eye=eye.map((v,i)=>bound(v,[.22,.26,.55][i],[3.54,8.01,2.64][i]));draw()
+ }
+};
+onresize=resize;c.onwebglcontextlost=()=>fallback('context lost');choose(0);try{init();resize()}catch(e){fallback(e)}
+</script></html>
+

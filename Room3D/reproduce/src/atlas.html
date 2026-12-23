@@ -1,0 +1,850 @@
+<!doctype html>
+<html lang="zh-Hans"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>会议室 · 三维重建 | X5 × MID-360</title>
+<style>
+:root{--ink:#f1f5f5;--low:#a6b5bd;--accent:#c2f095;--line:#314047;--dark:#10191e;--paper:#152127;--a:#aec0d1;--orange:#ffb880;font:15px/1.55 "Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif;background:var(--dark);color:var(--ink)}
+*{box-sizing:border-box}body,h1,h2,h3,p,figure{margin:0}body{min-width:310px}button,input,select{font:inherit;color:inherit}button,select{cursor:pointer}button{background:none;border:0;display:inline-flex;align-items:center;justify-content:center;gap:.55em;line-height:1.3;padding:9px 13px;border-radius:7px;font-size:14px;color:#cfdbdf;white-space:nowrap;transition:background .18s,color .18s}button:hover{background:#ffffff12;color:white}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:3px}button:disabled{opacity:.38;pointer-events:none}input[type=range]{height:18px;width:100%;accent-color:var(--accent);cursor:pointer;min-width:0;margin:0}button.on,button[aria-pressed=true]{background:#2a3b35;color:var(--accent)}
+svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.7;flex:none}
+header{height:75px;display:grid;grid-template-columns:1fr auto 1fr;align-items:center;padding:0 28px;border-bottom:1px solid var(--line);background:#111b20;position:relative;z-index:6}
+.brand,.row,.axis,.end,.segments,.utils,.bar,.tools,nav{display:flex;align-items:center}.brand{gap:14px;white-space:nowrap}.brand svg{width:37px;height:40px;stroke:var(--accent);stroke-width:1.6}.brand h1{font-weight:600;font-size:19px;letter-spacing:.045em}.mono,.tiny,output,.digits,.key,.num{font-family:"Cascadia Mono",Consolas,monospace;font-variant-numeric:tabular-nums}.tiny,.key{color:var(--low);font-size:11px;letter-spacing:.115em}.subtitle{margin-top:1px}nav{height:100%;gap:14px}nav button{height:100%;border-radius:0;position:relative;letter-spacing:.04em;padding:0 14px;font-size:15px}nav button.active{color:var(--accent)}nav button.active:after{content:"";height:2px;position:absolute;bottom:-1px;left:8px;right:8px;background:var(--accent)}.utils{justify-content:flex-end;gap:6px}.utils button{border:1px solid var(--line);padding:10px}.utils svg{width:17px;height:17px}main>.pane{height:calc(100dvh - 75px);min-height:585px}.pane{display:none}.pane.active{display:grid;grid-template-columns:minmax(0,1fr) clamp(276px,23.4vw,354px)}
+.view{position:relative;display:flex;flex-direction:column;min-width:0;overflow:hidden;background:#0e171d}
+#stage{position:relative;min-height:0;flex:1;background:radial-gradient(ellipse at 51% 47%,#263640 0,#142128 57%,#0e171d 89%);isolation:isolate}
+#stage:before{content:"";position:absolute;inset:0;pointer-events:none;z-index:-1;background-image:radial-gradient(#94b7c42b .65px,transparent .7px);background-size:24px 24px}
+#scene,#still,#ink{display:block;position:absolute;width:100%;height:100%;inset:0;touch-action:none;cursor:grab}
+#scene:active{cursor:grabbing}#scene.ruler{cursor:crosshair}#ink{pointer-events:none;z-index:1}#still{object-fit:contain}#stage .key{position:absolute;left:26px;top:24px;pointer-events:none;color:#aec5ce}#stage .key b{font-weight:400;color:var(--accent)}
+.floating{border:1px solid #8fa8b738;background:#111c22eb;box-shadow:0 5px 15px #0002;backdrop-filter:blur(8px);border-radius:11px;z-index:2}.tools{position:absolute;top:16px;right:22px;gap:3px;padding:4px}.tools button{font-size:13px}.tools i{width:1px;background:var(--line);height:17px}.tools [data-ico]{padding:9px}.tools span{display:inline}
+.badge{display:inline-block;color:var(--accent);background:#2c4035;border-radius:4px;font:12px/1.6 Consolas,monospace;padding:0 7px;margin-right:7px}
+.zoom{position:absolute;right:22px;bottom:17px;padding:4px;display:flex;align-items:center}.zoom button{padding:8px}.zoom output{text-align:center;padding:0 3px;font-size:13px;min-width:54px}
+#feedback{position:absolute;left:50%;bottom:22px;transform:translateX(-50%);max-width:65%;border-radius:7px;color:var(--accent);font-size:14px;text-align:center;padding:9px 14px;z-index:4}
+#measure-hint{position:absolute;left:23px;bottom:21px;pointer-events:none;color:#bdcbd2;font-size:12px;text-shadow:0 1px 5px black}
+#drag{position:absolute;top:0;bottom:0;height:100%;width:30px;transform:translateX(-50%);z-index:2;cursor:ew-resize;touch-action:none;padding:0}#drag:after{content:"";height:100%;width:1px;background:#dcf9cd85;position:absolute}#drag b{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:1;background:#dff8c6;color:#172320;border-radius:50%;width:34px;height:34px;display:grid;place-items:center}.sides{position:absolute;left:0;right:0;top:14%;display:flex;justify-content:space-between;padding:0 26px;pointer-events:none;color:#fff;font-size:13px}.sides span{background:#0f181ecf;border-radius:6px;padding:5px 10px}
+.filmstrip{padding:14px 22px 18px;border-top:1px solid #34444d88;display:grid;grid-template-columns:repeat(6,1fr);gap:12px}
+.filmstrip button{padding:0;overflow:hidden;display:block;text-align:left;position:relative;height:clamp(64px,9vh,100px);border:1px solid #46586088;color:#eef2f5;background-color:var(--dark);background-position:center;background-size:cover}
+.filmstrip button:after{content:"";position:absolute;inset:0;background:linear-gradient(0deg,#071218ed,transparent 79%)}
+.filmstrip button span{position:absolute;bottom:8px;left:10px;z-index:1;font-size:13px}
+.filmstrip button.active{outline:2px solid var(--accent);outline-offset:1px;color:var(--accent)}
+aside{padding:25px 23px 22px;overflow-y:auto;min-width:0;background:var(--paper);border-left:1px solid var(--line);scrollbar-width:thin;scrollbar-color:#41545f transparent}
+aside h2{font-size:22px;font-weight:600;letter-spacing:.025em;margin-bottom:12px}aside h3,.subhead{font-size:14px;font-weight:600;color:#d9e4e7;letter-spacing:.02em;margin-bottom:13px}aside .tiny{font-size:12px;color:var(--accent);margin-bottom:7px}aside section{border-bottom:1px solid var(--line);padding-bottom:20px;margin-bottom:20px}
+aside section:last-child{border:0;margin:0;padding-bottom:0}.row{justify-content:space-between;gap:12px}p,.note{font-size:13px;line-height:1.75;color:var(--low)}.note{font-size:12px}.key{font-size:12px}
+#layers{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#layers button{justify-content:flex-start;font-size:13px;padding:11px 9px;background:#202e35;border:1px solid transparent}
+#layers button strong{font:15px Consolas;color:#a9bec6}
+#layers button.on{border-color:#c2f09580;background:#2a3e35;color:var(--accent)}
+#layers button.on strong{color:var(--accent)}#desc{margin:12px 0}.digits{font-size:clamp(26px,2.3vw,34px);line-height:1.35;letter-spacing:-.04em}.num{font-size:15px}#pts .note{margin-left:10px}
+.dat{padding:4px 0;font-size:13px;font-weight:400;color:#c2cdd1}.dat output{color:#ebf3f5}.toggle{width:37px;height:21px;padding:0;background:#455661;border-radius:18px;justify-content:flex-start}
+.toggle:after{content:"";width:15px;height:15px;margin-left:3px;border-radius:100%;background:white;transition:transform .15s}.toggle[aria-pressed=true]{background:var(--accent)}.toggle[aria-pressed=true]:after{background:#19261b;transform:translateX(16px)}
+#sliders label{display:flex;justify-content:space-between;align-items:center;font-size:13px;margin:14px 0 5px;color:#cfdbde}
+#sliders output{font-size:13px;color:var(--accent)}
+#spin{border:1px solid #4d656d;width:100%;margin-top:12px}
+[hidden]{display:none!important}
+#photobox{display:flex;flex-direction:column;min-height:0;margin:20px 28px 0;flex:1;gap:12px}
+#photobox .row{min-height:41px}#photo{min-height:0;object-fit:contain;width:100%;flex:1;background:#0d161b;border-radius:4px}
+#shots{display:flex;gap:8px;overflow-x:auto;padding:10px 5px 14px;margin:5px 23px 8px;scrollbar-width:thin;scrollbar-color:#344650 transparent;min-height:104px}
+#shots button{flex-shrink:0;position:relative;width:90px;height:68px;background-size:cover;border-radius:5px;justify-content:flex-start;align-items:flex-end;padding:0}
+#shots button.active{outline:2px solid var(--accent);outline-offset:2px}#shots button span{border-radius:0 4px 0 4px;background:#112124e3;padding:2px 8px;font:13px Consolas;color:#eee}
+.bar{margin:0 auto;max-width:660px;width:100%;font-size:12px;gap:14px;justify-content:center;color:#d8e3e5;white-space:nowrap}
+#cmap{height:9px;width:100%;border-radius:3px}.navi{display:flex;gap:5px}.navi button{border:1px solid var(--line);font-size:14px}
+select{background:var(--paper);border:1px solid #455960;font-size:14px;padding:6px 12px;max-width:180px;border-radius:6px}
+#scores.active{grid-template-columns:minmax(0,1fr) clamp(295px,27vw,430px)}
+#results{padding:clamp(20px,4.6vw,66px);overflow:auto}#results h2{font-weight:600;font-size:clamp(22px,2.5vw,36px);margin:10px 0}
+#runs{display:flex;gap:6px;flex-wrap:wrap}#runs button{border:1px solid #354850}#runs button.active{background:var(--accent);color:#1a2c23}
+#chart{margin:25px 0 18px}.pair{display:grid;grid-template-columns:48px 1fr 85px;align-items:center;margin-top:12px;font:14px/1.45 Consolas,monospace}
+.track{position:relative;min-width:60px;margin-right:56px;background:repeating-linear-gradient(to right,#9bafbf1a 0 1px,transparent 1px 25%)}
+.track div{height:10px;background:var(--a);margin:5px 0;position:relative}.track div:last-child{background:var(--accent)}.track span{position:absolute;left:calc(100% + 7px);line-height:10px;font-size:13px}.change{justify-self:end;color:var(--accent)}.change.bad{color:var(--orange)}
+.metric{font-size:27px}.legend{margin-top:18px;color:#c8d8dc;font-size:13px;display:flex;flex-wrap:wrap;gap:12px}.legend b{display:inline-block;margin-right:6px;background:var(--a);width:20px;height:8px}.legend span:nth-child(2) b{background:var(--accent)}
+table{width:100%;border-collapse:collapse;font-size:13px;margin:12px 0}td,th{text-align:right;padding:8px 1px;border-bottom:1px solid var(--line);font-weight:400}th{font-size:12px;color:var(--low)}td:first-child,th:first-child{text-align:left}
+dialog{background:var(--paper);color:var(--ink);border:1px solid #4a636d;border-radius:12px;max-width:min(510px,93vw);padding:27px}dialog::backdrop{background:#010708b8}dialog h2{font-size:21px;font-weight:600}dialog p{font-size:14px;margin-top:16px}dialog strong{color:white}dialog .row{align-items:center}
+@media(max-height:790px) and (min-width:801px){header{height:62px}main>.pane{height:calc(100dvh - 62px);min-height:525px}aside{padding:18px}aside section{margin-bottom:15px;padding-bottom:15px}aside h2{font-size:19px}#desc{margin:9px 0}.filmstrip{padding:12px 18px}.digits{font-size:25px}#layers button{padding:8px 7px}#results{padding:20px 40px}.pair{margin-top:8px}#chart{margin-top:14px}}
+@media(max-width:1050px){header{padding:0 19px}nav{gap:0}nav button{padding:0 12px}.brand{gap:8px}.brand h1{font-size:16px}.brand svg{width:30px}.utils button span,.subtitle,.tools button span{display:none}.tools button{padding:9px}.filmstrip{gap:8px;padding-inline:14px}aside{padding:20px 17px}#results{padding:22px}}
+@media(max-width:800px){header{height:105px;grid-template-columns:1fr auto;grid-template-rows:59px 46px;padding:0 14px}nav{grid-row:2;grid-column:1/3;justify-content:space-around}nav button{font-size:14px;padding-inline:8px}.pane.active,#scores.active{grid-template-columns:1fr;height:auto;display:block;min-height:unset}aside{height:auto;border:0;border-top:1px solid var(--line)}.view{height:clamp(440px,66dvh,720px)}#stage .key{top:17px;left:14px;font-size:11px}.tools{right:9px;top:9px;padding:3px}.tools button,.tools [data-ico]{padding:7px}.tools svg{width:17px;height:17px}.filmstrip{grid-template-columns:repeat(6,minmax(81px,1fr));padding:12px 14px;overflow:auto;scrollbar-width:thin}.filmstrip button{height:59px}.filmstrip button span{font-size:12px;bottom:5px;left:6px}#measure-hint{font-size:11px;left:14px;bottom:19px}.zoom{right:11px;bottom:10px}.zoom button{padding:5px}#feedback{bottom:60px;max-width:94%;width:max-content}.sides{top:20%;padding-inline:12px}#layers{grid-template-columns:repeat(4,minmax(68px,1fr));gap:6px}#layers button{padding:9px 2px;font-size:12px;gap:4px;justify-content:center}#layers button strong{font-size:12px}#photobox{margin:15px 12px 0;gap:8px}#shots{margin-inline:8px}#scores{height:auto}.pair{grid-template-columns:38px 1fr 62px;font-size:13px;margin-top:9px}.track{margin-right:43px}.track span{font-size:11px}#results{padding:19px 15px}#results h2{font-size:22px}#results .row{flex-wrap:wrap}#legendRight{display:none}.navi button{font-size:12px;padding:8px}select{font-size:13px;max-width:155px}.bar{gap:7px}#stage .key b{display:block}#stage .key{letter-spacing:.03em}}
+#checks.active{grid-template-columns:minmax(0,1fr) clamp(303px,25.5vw,400px)}
+#frameTop,#frameTools{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:17px 24px}
+#frameTools{padding-block:13px 8px}
+#frameTools button[aria-pressed=true]{border-color:var(--accent);color:var(--accent);background:#253d33}
+#cropZone{min-height:0;flex:1;container-type:size;display:grid;place-items:center;margin:0 22px;background:radial-gradient(ellipse,#1a2933 0,#0e171d 76%)}
+#wipe{position:relative;width:min(100cqw,133.33cqh);height:min(75cqw,100cqh);isolation:isolate;overflow:hidden;border-radius:4px;--s:47%;outline:1px solid #ffffff15}
+#wipe:focus-within{outline:2px solid var(--accent);outline-offset:2px}
+#wipe img,#slideCheck{position:absolute;inset:0;width:100%;height:100%;user-select:none;margin:0;pointer-events:none}
+#reference{clip-path:inset(0 calc(100% - var(--s)) 0 0)}
+#frameDivider{position:absolute;left:var(--s);top:0;height:100%;width:2px;background:#def5c8;box-shadow:0 0 8px #14212577;transform:translateX(-1px)}
+#frameDivider b{position:absolute;top:50%;width:34px;line-height:34px;border-radius:50%;transform:translate(-47%,-50%);text-align:center;background:var(--accent);color:var(--dark);font-size:20px}
+#frameHints{position:absolute;top:14px;left:14px;right:14px;display:flex;justify-content:space-between;gap:5px}
+#frameHints span{padding:5px 11px;color:#fff;background:#101a21dd;border-radius:5px;font-size:13px}
+#slideCheck{opacity:0;cursor:ew-resize;touch-action:pan-y;pointer-events:auto}
+#checkStrip{display:flex;gap:8px;overflow-x:auto;padding:7px 4px 12px;margin:2px 20px 12px;scrollbar-width:thin;scrollbar-color:#43565e transparent}
+#checkStrip button{position:relative;flex-shrink:0;padding:0;width:90px;height:68px;overflow:hidden;border-radius:4px;justify-content:flex-start;align-items:end}
+#checkStrip button img{width:100%;height:100%;object-fit:cover}
+#checkStrip button span{font:12px Consolas;color:white;position:absolute;bottom:0;background:#142329de;padding:4px 6px}
+#checkStrip button.active{outline:2px solid var(--accent);outline-offset:2px}
+#checks table{font-variant-numeric:tabular-nums}
+#checks th{color:var(--low)}
+#checks td{color:#e1ecf0}
+#checks tr.selected td{color:var(--accent)}
+#checks tr.selected{background:#1e352f}
+#checks .note{font-size:13px;line-height:1.64}
+#checks h2{margin-bottom:7px}
+#frameNote{margin-top:12px}
+#checks h3{margin:0}
+#checkMethod button{min-width:36px}
+#checks select{max-width:210px}
+@media(min-width:801px) and (max-width:965px){#frameInstruction{display:none}#frameTools,#frameTop{padding-inline:14px}nav button{padding:0 8px;font-size:14px}.brand .subtitle{display:none}header{padding:0 12px}#checks .navi button{padding-inline:8px}}
+@media(max-width:800px){
+#checks.active{display:block}#checks .view{height:clamp(476px,70dvh,755px);max-height:calc(75vw + 254px)}
+#frameTop,#frameTools{padding:11px 13px;gap:6px}#frameInstruction{display:none}#checkStrip{margin:0 10px 4px}#cropZone{margin-inline:12px}#checks select{max-width:46vw;padding:6px}
+#checkMethod button{min-width:27px;padding:6px 9px}#checks .navi button{padding:7px 8px}#frameHints{inset:8px 8px auto}#frameHints span{font-size:12px;padding:4px 8px}
+}
+@media(max-width:375px){nav button{font-size:13px;padding-inline:6px}#checks .navi button{padding:7px 4px}#checks .navi{gap:3px}#checks select{font-size:12px}}
+#photo{cursor:crosshair;flex:none;height:100%;display:block}
+#photoBoxArea{position:relative;min-height:0;flex:1}
+#mapStyles{display:flex;gap:5px;align-items:center;justify-content:center;flex-wrap:wrap}
+#mapStyles button{font-size:13px;padding:7px 15px;border:1px solid var(--line)}
+#mapStyles button[aria-pressed=true]{background:#253d33;color:var(--accent);border-color:var(--accent)}
+#pixelRead{position:absolute;top:8px;right:8px;background:#0c1a21f2;border:1px solid #c3d1d14a;border-radius:8px;box-shadow:0 5px 20px #14202426;font-size:13px;line-height:1.62;min-width:218px;padding:10px 13px;font-variant-numeric:tabular-nums;pointer-events:none}
+#pixelRead strong{font-weight:600;color:var(--accent)}
+#pixelRead output{display:block}
+#clearPixel{position:absolute;top:4px;right:4px;height:31px;width:31px;padding:0;font-size:19px;pointer-events:auto}
+#readPrompt{color:var(--low);margin-top:9px}
+#pixelStatus{font-size:12px;color:#b4c6ce}
+#mapExplanation{margin:5px 0 10px}
+@media(max-width:800px){#mapStyles button{font-size:12px;padding:6px 9px}#pixelRead{font-size:12px;padding:6px 10px;min-width:189px}#pixelStatus{font-size:11px}}
+#viewname{background:#10202abd;border-radius:4px;padding:5px 9px;color:white}#texMode[aria-pressed=true]{color:var(--accent)}@media(min-width:801px){#fileStatus{font-size:11px}}</style></head>
+<body>
+<header>
+ <div class="brand"><svg viewBox="0 0 40 44" aria-hidden="true"><path d="M3 12 20 3l17 9v20l-17 9-17-9zM3 12l17 9 17-9M20 21v20M3 32l17-10 17 10M20 3v7" stroke-dasharray="35 3 6 2.5"/><g fill="currentColor" stroke="none"><circle cx="20" cy="3" r="2.4"/><circle cx="3" cy="32" r="2.4"/><circle cx="37" cy="12" r="2.4"/><circle cx="20" cy="21" r="2.5"/></g></svg><div><h1>会议室三维重建</h1><div class="subtitle tiny">INSTA360 X5 &nbsp; / &nbsp; MID-360</div></div></div>
+ <nav aria-label="主导航"><button class="active" data-page="room">点云浏览</button><button data-page="points">雷达投影</button><button data-page="scores">实验对比</button><button data-page="checks">实拍验证</button></nav>
+ <div class="utils"><button id="help" title="操作说明" aria-label="操作说明"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path d="M9.35 8.7a2.8 2.8 0 0 1 5.5.6c0 2.48-2.85 2.44-2.85 4.5M12 17v.1"/></svg><span>使用帮助</span></button><button id="full" aria-label="切换全屏" title="切换全屏 F"><svg viewBox="0 0 24 24"><path d="M4 10V4h6m4 0h6v6M4 14v6h6m4 0h6v-6"/></svg></button></div>
+</header>
+<main>
+<div id="room" class="pane active">
+ <div class="view">
+  <div id="stage">
+   <img id="still" hidden alt="当前视角的点云静态渲染">
+   <canvas id="scene" tabindex="0" aria-label="三维点云，可拖动旋转、滚轮缩放"></canvas><canvas id="ink" aria-hidden="true"></canvas>
+   <div class="key" id="viewname"></div>
+   <div class="floating tools">
+    <button id="compare" aria-label="A 与 B 分屏对比" title="A/B 滑动对比  D"><svg viewBox="0 0 24 24"><path d="M9 4H3v16h6m6 0h6V4h-6M12 2v20"/></svg><span>对比</span></button>
+    <button id="measure" aria-label="测量两点间距" title="两点测距  M"><svg viewBox="0 0 24 24"><path d="M2 15 15 2l7 7L9 22zM6 11l3 3m0-6 2 2m1-5 3 3"/></svg><span>测距</span></button>
+    <i></i><button id="reset" data-ico title="复位当前视角  R" aria-label="复位当前视角"><svg viewBox="0 0 24 24"><path d="M4 4v6h6M4.5 10a8 8 0 1 1 1.7 7.4"/></svg></button>
+   </div>
+   <div id="sides" class="sides" hidden><span>A　纯视觉</span><span>B　稀疏融合</span></div>
+   <button id="drag" aria-label="移动 A 和 B 对比分界" hidden><b>↔</b></button>
+   <div id="measure-hint">拖动旋转　右键平移　滚轮缩放</div>
+   <div class="floating zoom"><button id="minus" aria-label="缩小"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button><output id="mag">100%</output><button id="plus" aria-label="放大"><svg viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg></button></div>
+   <div id="feedback" class="floating" role="status" hidden></div>
+  </div>
+  <div class="filmstrip" id="presets" aria-label="预设机位"></div>
+ </div>
+ <aside>
+ <section><div class="tiny">POINT CLOUD &nbsp; / &nbsp; 105440</div><h2>重建结果</h2>
+ <div id="layers"><button data-layer="A"><strong>A</strong>纯视觉</button><button class="on" data-layer="B"><strong>B</strong>稀疏融合</button><button data-layer="E"><strong>E</strong>扩展取景</button><button id="expandDual" title="比较稀疏融合和扩展取景，快捷键 E"><strong>B / E</strong>对比</button><button data-layer="R"><strong>R</strong>扫描参考</button><button data-layer="H"><strong>H</strong>展示版</button></div>
+ <p id="desc"></p><div id="pts"></div>
+<div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap;font-size:12px">
+<button id="highE" style="color:var(--accent);border:1px solid #779768">高清 E · 室内</button><button id="loadRaw" title="从 clouds 文件夹中选择本项目的一个或多个原始 PLY">载入全量 PLY</button>
+<button hidden id="texMode">投影纹理</button><button hidden id="detailToggle">切换抽样</button></div>
+<input hidden type="file" multiple id="plyFiles" accept=".ply">
+<div id="fileStatus" class="note" role="status"></div></section>
+ <section id="sliders"><h3>显示设置</h3>
+ <div class="row dat">剖开房间<button id="cut" class="toggle" role="button" aria-label="开关剖视" aria-pressed="true"></button></div>
+ <label for="level">剖切高度<output id="levelout"></output></label>
+ <input type="range" id="level" min=".25" max="4.30" step=".01" value="2.43">
+ <label for="radius">点的大小<output id="radiusout"></output></label>
+ <input type="range" id="radius" min=".35" max="2.0" step=".05" value="1">
+ <button id="spin"><svg viewBox="0 0 24 24"><path d="M15 7a9 5 0 1 1-6 0m3-3v6l5-3zM12 15v6"/></svg><span>自动环绕</span></button>
+ </section>
+ <section><h3 id="dimtitle">点云中的尺寸</h3><div id="sizes"></div><p class="note" id="dimnote"></p></section>
+ </aside>
+</div>
+<div id="points" class="pane">
+ <div class="view"><div id="photobox">
+   <div class="row"><select id="photoSelect" aria-label="选择视图"></select><div class="navi"><button id="prev">← 上一张</button><button id="next">下一张 →</button></div></div>
+   <div id="photoBoxArea">
+    <canvas id="photo" width="1120" height="840" tabindex="0" aria-label="X5 图像和雷达投影，单击查阅最近的测量，回车查看中心附近的采样"></canvas>
+    <div id="pixelRead" role="status" hidden><strong id="selectedXY"></strong><button aria-label="关闭测量读数" id="clearPixel">×</button>
+      <output id="rangeValue"></output><output id="pickedA"></output><output id="pickedB"></output><span id="pixelStatus"></span>
+    </div>
+   </div>
+   <div id="mapStyles"><button data-show="all">全部回波</button><button id="inputDots" data-show="in" hidden>实际输入</button><button data-show="A">误差 A</button><button data-show="B">误差 B</button></div>
+   <div class="bar"><span id="barLow">近　0.45 m</span><div id="cmap"></div><span id="barHigh">7.50 m　远</span></div>
+  </div>
+  <div id="shots"></div>
+ </div>
+ <aside><section><div class="tiny">CAMERA &nbsp; / &nbsp; LIDAR</div><h2 id="imgname"></h2><p id="usage"></p><div id="stats"></div><p id="readPrompt">点击画面，查看最近投影像素的测量值和两组预测。</p></section>
+ <section><div class="row dat">显示投影<button class="toggle" aria-label="显示投影" id="overlay" aria-pressed="true"></button></div>
+ <div class="row dat"><label for="opacity">投影不透明度</label><output id="alphaVal">88%</output></div>
+ <input type="range" id="opacity" min="0" max="100" value="88"></section>
+ <section><h3>读图方法</h3><p><span id="mapExplanation"></span></p><br><p>读数使用 504 × 378 栅格上的最近回波。Z 是相机光轴方向深度，单位为米。误差和输入模式按此栅格显示。</p></section>
+ </aside>
+</div>
+<div id="scores" class="pane">
+ <div id="results">
+   <div class="row"><div class="tiny">HELD-OUT DEPTH &nbsp; / &nbsp; 08 VIEWS</div><div id="runs"><button data-run="main" class="active">主实验</button><button data-run="replica">另一段采集</button></div></div>
+   <h2 id="headline"></h2><p id="testdef"></p>
+   <div class="legend"><span><b></b>A　纯视觉</span><span><b></b>B　稀疏融合</span><span id="legendRight">单位为厘米，右列为 B 减 A</span></div>
+   <div id="chart"></div><p id="interpret"></p>
+ </div>
+ <aside><section><div class="tiny">MACRO AVERAGE</div><h2>三种方法</h2><div id="table"></div><p>每个视角分别求绝对误差的中位数和均值，再跨视角等权平均。计算下方的尺度比时，先对各视角的预测深度与雷达深度之比取中位数，再对 8 个视角取中位数。</p></section>
+ <section><h3>尺度比</h3><div id="ratios"></div><p>理想值为 1。高于 1 说明整体偏大。</p></section>
+ <section><h3>对照条件</h3><p>A 和 B 的图像、内参、权重与视图顺序一致。B 在前馈推理中额外使用 20 个视角的稀疏米制深度。C 只用支持视角求一个系数，统一缩放 A 的结果。</p><br><p>两段视频来自同一房间。雷达深度是相对参考，有遮挡和标定误差。</p></section>
+ </aside>
+</div>
+<div id="checks" class="pane">
+ <div class="view">
+  <div class="row" id="frameTop">
+    <select id="timeChoice" aria-label="选择留出的时间与镜头"></select>
+    <div class="navi"><button id="timePrev">← 上一张</button><button id="timeNext">下一张 →</button></div>
+  </div>
+  <div id="cropZone">
+   <figure id="wipe">
+    <img id="prediction" draggable="false" alt="点云从该机位的可见颜色">
+    <img id="reference" draggable="false" alt="留出的实拍照片">
+    <div id="frameHints"><span>实拍</span><span id="methodCaption"></span></div>
+    <div id="frameDivider"><b>↔</b></div>
+    <input type="range" min="0" max="100" value="47" id="slideCheck" aria-label="显示实拍照片的百分比">
+   </figure>
+  </div>
+  <div id="frameTools">
+   <div class="navi"><button id="allShot">实拍</button><button id="bothShot">分屏</button><button id="allCloud">渲染</button></div>
+   <span class="note" id="frameInstruction">左右拖动看差异</span>
+   <div class="navi" id="checkMethod"></div>
+  </div>
+  <div id="checkStrip" aria-label="58 张预留照片"></div>
+ </div>
+ <aside>
+  <section><div class="tiny" id="frameCount"></div><h2 id="frameName"></h2>
+  <div id="frameDetails"></div><p class="note" id="viewDepth"></p></section>
+  <section><h3>当前照片的对比</h3><div id="frameStats"></div>
+  <p class="note">SSIM 衡量灰度结构，越高越相似。RGB 是三通道平均绝对误差，越低越好。仅在四组共同可见的区域计算。</p></section>
+  <section><h3>全部 58 张照片</h3><div id="allStats"></div>
+  <p class="note">这 29 个时刻没有输入模型。用扫描轨迹放置相机，逐图等权平均。黑色孔洞是点云没有覆盖的区域。</p>
+  <p id="frameNote"></p></section>
+ </aside>
+</div>
+</main>
+<dialog id="manual"><div class="row"><h2>浏览与测量</h2><button id="close">关闭 ×</button></div>
+<p><strong>浏览</strong>　左键旋转，右键或按住 Shift 平移，滚轮缩放。触屏可单指旋转，双指缩放及平移。数字键 1–6 切换相机，R 复位，F 切换全屏。</p>
+<p><strong>对照</strong>　按 D 对比 A 与 B，按 E 对比 B 与扩展取景。拖动分隔线查看同一机位的差异。按 Esc 退出工具。</p>
+<p><strong>扩展取景</strong>　沿用 B 预测的位姿，在同一批鱼眼帧中向上、向下再取 64 张图。没有新增雷达深度，单独评测。</p>
+<p><strong>测距</strong>　按 M 后依次点击两个可见点。第三次点击会开始新测量。默认以约 19 毫米体素抽样，坐标取整到毫米。「高清 E」打开全量室内视角，用原始输入图投影取色。可关闭纹理看点色。俯视与双侧对比始终使用点色。其他组从 clouds 目录载入对应 PLY，支持多选。对比时两侧均有全量才切换。测距仅供观察。</p>
+<p><strong>现场演示</strong>　先看 B 的斜剖与室内视角，再查看雷达投影和逐视角误差。R 和 H 使用全程扫描资料，仅作为辅助展示。</p>
+<p><strong>实拍验证</strong>　左右方向键切换预留照片。选择 A、B、C、E，拖动图中分界线检查同一机位的渲染结果和实拍差别。表格显示的是压缩为 JPEG 前的测量值。</p>
+<p>完整点云位于 clouds 目录。静态备份在 figures/renders 中，全部内容可离线浏览。</p></dialog>
+<script>
+"use strict";
+const $=q=>document.getElementById(q),all=q=>[...document.querySelectorAll(q)];
+const data=/*ROOM_DATA*/;
+const names=['会议区','休息区','俯视','门侧','窗向','沙发'];
+const texts={A:'32 张图像与已知内参，无雷达深度或位姿输入。',B:'相同 32 张图像，20 个支持视角向网络提供 72,573 个稀疏深度像素。',E:'沿用 B 的预测位姿，从同一批鱼眼帧额外提取 64 张仰视和俯视图。没有新增雷达输入。',R:'全程雷达扫描配准，利用 X5 影像着色。仅作尺度与表面参考。',H:'保留扫描点，用额外前馈结果补充地面与窗区。使用全程轨迹，不参与主评测。'};
+const label={A:'纯视觉',B:'稀疏融合',E:'扩展取景'},keyMap={A:'A_visual',B:'B_sparse',E:'E_expanded',R:'R_scan',H:'R_scan'};
+let duo='AB';
+const number=n=>n.toLocaleString("en-US"),row=(s,v)=>'<div class="row dat"><span>'+s+'</span><output>'+v+'</output></div>';
+const add=(a,b)=>a.map((q,i)=>q+b[i]),mul=(a,s)=>a.map(q=>q*s),sub=(a,b)=>add(a,mul(b,-1));
+const dot=(a,b)=>a.reduce((s,v,i)=>s+v*b[i],0),dist=a=>Math.hypot(...a),norm=a=>mul(a,1/dist(a)),cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+const clamp=(a,l,h)=>Math.min(h,Math.max(l,a));
+let mode='B',idx=0,pane='room',zoom=1,cut=true,compare=false,measure=false,spin=false,split=.5,samples=[],preset,loading=0,isReady=false,cam,anim,raf=0,photo=0,run='main',fallback=false;
+const c=$('scene'),ink=$('ink'),stage=$('stage'),layers=data.layers;
+const cameras=[
+ [[11,7.9,10],[1.83,4,1.12],10.95,0], [[-8,8,10],[1.97,4,1.12],10.95,0],
+ [[1.88,4.3,11],[1.88,4.3,0],10.55,0],[[2.95,4.23,1.63],[1.89,1.29,1.02],0,85],
+ [[.91,1.81,1.78],[1.96,4.15,1.11],0,88],[[1.27,6.99,1.49],[3.2,7.1,1.07],0,98]];
+const toggle=(id,x)=>$(id).setAttribute('aria-pressed',String(x));
+function feedback(msg=""){ $('feedback').textContent=msg;$('feedback').hidden=!msg; }
+function updateView(){
+ for(let b of all('#layers [data-layer]')){let on=compare?duo.includes(b.dataset.layer):mode===b.dataset.layer;b.classList.toggle('on',on);toggleBtn(b,on)}
+ $('expandDual').classList.toggle('on',compare&&duo==='BE');toggle('expandDual',compare&&duo==='BE');
+ const duoTitle=duo[0]+' / '+duo[1];
+ all('#sides span').forEach((s,i)=>s.textContent=duo[i]+'　'+label[duo[i]]);
+ $('viewname').innerHTML='<b>'+(compare?duoTitle:mode+' · '+String(idx+1).padStart(2,'0'))+'</b>　'+names[idx]+(cut&&idx!==2?'剖视':'');
+ $('desc').textContent=compare?'拖动分界线，左侧为 '+duo[0]+'，右侧为 '+duo[1]+'。'+(duo==='BE'?'切换到沙发视角，可观察地面的覆盖变化。':'两侧使用相同机位与显示比例。'):texts[mode];
+ $('pts').innerHTML=compare?'<div class="num">'+[...duo].map(k=>k+'  '+number(layers[k].size)).join('　')+'</div>':'<div><span class="digits">'+number(layers[mode].size)+'</span><span class="note">点 / PLY</span></div><div class="note">网页抽样显示 '+number(layers[mode].n)+' 点</div>';
+ const hi=!!bufferFor(mode)?.full;
+ $('texMode').hidden=fallback||compare||mode!=='E'||!hi||idx<3;
+ $('texMode').textContent=projecting?'纹理已开 · 看点色':'点色 · 开纹理';
+ toggle('texMode',projecting);
+ if(!compare&&hi&&mode==='E'&&idx>=3&&projecting){
+   $('desc').textContent='按视角从 32 张输入图取色。深度不一致时保留点色。只改显示，几何与测距不变。';
+   $('viewname').textContent='E · '+names[idx]+'　投影纹理'
+ }
+ if(hi&&!compare)$('pts').querySelector('div.note').textContent='全量显示 · 原始坐标';
+ if(compare)$('pts').insertAdjacentHTML('beforeend','<div class="note">'+(hi?'双侧全量显示':'双侧抽样 · 载入两份 PLY 可切换全量')+'</div>');
+ $('detailToggle').hidden=fallback||!(compare?[...duo]:[mode]).every(k=>full[k]);
+ $('detailToggle').textContent=hi?'切换抽样':'切换全量';
+ let sizes=data.dims[keyMap[mode]].spans_m;
+ $('dimtitle').textContent=compare?'房间尺寸　'+duoTitle:(mode==='H'?'扫描参考尺寸':'点云中的尺寸');
+ $('sizes').innerHTML=['width','to_header','height','table'].map((k,j)=>row(['两侧墙间距','门侧墙至窗上梁','层高','桌高'][j],
+ (compare?[...duo].map(v=>data.dims[keyMap[v]].spans_m[k].toFixed(3)).join(' / '):sizes[k].toFixed(3))+' m')).join('');
+ $('dimnote').textContent='按相同区域提取平面间距，保留三位小数便于比较。读数精度不等于测量精度。';
+ $('mag').textContent=Math.round(zoom*100)+'%';
+ $('level').disabled=!cut;$('levelout').textContent=cut?Number($('level').value).toFixed(2)+' m':'关闭';
+ $('radiusout').textContent=Number($('radius').value).toFixed(2)+'×';
+ toggle('cut',cut);toggle('compare',compare&&duo==='AB');toggle('measure',measure);toggle('spin',spin);
+ $('spin').querySelector('span').textContent=spin?'暂停环绕':idx<3?'自动环绕':'自动转头';
+ $('sides').hidden=$('drag').hidden=!compare;
+ $('drag').setAttribute('aria-label','移动 '+duo[0]+' 和 '+duo[1]+' 的对比分界');
+ $('drag').style.left=(split*100)+'%';
+ c.classList.toggle('ruler',measure);
+ $('measure-hint').textContent=fallback?'静态视角预览':matchMedia('(max-width:800px)').matches?'单指旋转　双指平移和缩放':'拖动旋转　右键平移　滚轮缩放';
+ all('#presets button').forEach((b,i)=>{b.classList.toggle('active',i===idx);b.style.backgroundImage='url("'+layers[mode].thumbs[i]+'")'});
+ if(fallback){$('still').src=layers[mode].thumbs[idx];$('level').disabled=true;}
+}
+function toggleBtn(b,x){b.setAttribute('aria-pressed',String(x))}
+
+const gl=c.getContext('webgl2',{antialias:true,alpha:true,preserveDrawingBuffer:true,powerPreference:'high-performance'});
+let program,cache={},uni={};
+let projecting=false,texturePromise,texData;
+function textureArray(unit,w,h,smooth){
+ const t=gl.createTexture(),tar=gl.TEXTURE_2D_ARRAY;
+ gl.activeTexture(gl.TEXTURE0+unit);gl.bindTexture(tar,t);
+ gl.texStorage3D(tar,1,gl.RGB8,w,h,32);
+ for(let k of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(tar,k,smooth?gl.LINEAR:gl.NEAREST);
+ for(let k of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.texParameteri(tar,k,gl.CLAMP_TO_EDGE)
+}
+async function prepareTextures(){
+ const t=/*TEXTURES*/;
+ const ds=new Blob([bytes(t.z)]).stream().pipeThrough(new DecompressionStream('deflate'));
+ const pixels=new Uint8Array(await new Response(ds).arrayBuffer());
+ textureArray(1,504,378,false);
+ gl.texSubImage3D(gl.TEXTURE_2D_ARRAY,0,0,0,0,504,378,32,gl.RGB,gl.UNSIGNED_BYTE,pixels);
+ textureArray(2,1120,840,true);
+ for(let j=0;j<t.images.length;j++){
+   const bitmap=await createImageBitmap(new Blob([bytes(t.images[j])],{type:'image/jpeg'}));
+   gl.texSubImage3D(gl.TEXTURE_2D_ARRAY,0,0,0,j,1120,840,1,gl.RGB,gl.UNSIGNED_BYTE,bitmap);bitmap.close()
+ }
+ if(gl.getError()!==gl.NO_ERROR)throw Error('纹理不可用，保留全量点色。');
+ texData={cams:t.cams,f:t.f}
+}
+async function switchTexture(on){
+ const b=$('texMode');b.disabled=true;
+ try{
+   if(on){b.textContent='准备纹理…';await(texturePromise??=prepareTextures())}
+   projecting=on
+ }catch(e){projecting=false;$('fileStatus').textContent=e.message}
+ finally{b.disabled=false;updateView();paint()}
+}
+$('texMode').onclick=()=>switchTexture(!projecting);
+function setTexturing(k,picking){
+ const use=!!(projecting&&texData&&k==='E'&&!compare&&bufferFor(k).full&&!cam.ortho&&!picking);
+ gl.uniform1i(uni.textured,+use);
+ if(!use)return;
+ const group=texData.cams.map((g,j)=>{
+   const o=g.slice(0,3).map(r=>r[3]),dir=g.slice(0,3).map(r=>r[2]),r=dist(sub(o,cam.eye));
+   return {j,g,o,score:r+1.6*(1-dot(cam.fwd,dir)),wt:Math.exp(-1.9*r)}
+ }).sort((a,b)=>a.score-b.score).slice(0,6);
+ gl.uniform1f(uni.srcF,texData.f);
+ gl.uniform4fv(uni.centers,group.flatMap(a=>[...a.o,a.j]));
+ gl.uniform1fv(uni.weights,group.map(a=>a.wt));
+ gl.uniformMatrix3fv(uni.rot,false,group.flatMap(a=>a.g.slice(0,3).flatMap(r=>r.slice(0,3))))
+}
+function initGL(){
+ if(!gl||!window.DecompressionStream)throw Error('WebGL 2 或本地解压功能不可用');
+ const VS=`#version 300 es
+ precision highp float;
+ layout(location=0)in vec3 xyz;
+ layout(location=1)in vec3 rgb;
+ uniform vec3 eye,side,up,fwd,lo,hi;
+ uniform float focal,rad;
+ uniform vec2 halfSize;
+ uniform bool orthographic,identify;
+ flat out vec3 col;
+ flat out float d;
+ void main(){
+  vec3 delta=xyz*.001-eye;
+  d=dot(delta,fwd);
+  if(d<.075||any(lessThan(xyz,lo))||any(greaterThan(xyz,hi))){
+    gl_Position=vec4(2.,2.,2.,1.);gl_PointSize=1.;return;
+  }
+  float scale=focal/(orthographic?1.:d);
+  gl_Position=vec4(vec2(dot(delta,side),dot(delta,up))*scale/halfSize,d/25.-1.,1.);
+  gl_PointSize=clamp(rad*scale*2.,1.1,34.);
+  int id=gl_VertexID+1;
+  col=identify?vec3(float(id&255),float((id>>8)&255),float((id>>16)&255))/255.:clamp(rgb*1.04-.005,0.,1.);
+ }`;
+ const FS=`#version 300 es
+ precision highp float;
+ flat in vec3 col;
+ flat in float d;
+ uniform float rad;
+ uniform bool identify,textured;
+ uniform vec3 eye,side,up,fwd;
+ uniform float focal,srcF;
+ uniform vec2 halfSize;
+ uniform highp sampler2DArray zSource,texSource;
+ uniform vec4 centers[6];
+ uniform float weights[6];
+ uniform mat3 rot[6];
+ vec3 projected(vec3 original){
+    vec2 px=(gl_FragCoord.xy-halfSize)/focal;
+    vec3 hit=eye+(fwd+px.x*side+px.y*up)*d;
+    float sum=0.;vec3 accum=vec3(0.);
+    for(int j=0;j<6;j++){
+      vec3 pt=rot[j]*(hit-centers[j].xyz);
+      if(pt.z<.15)continue;
+      vec2 uv=pt.xy*srcF/pt.z+vec2(252.,189.);
+      vec2 edge=min(uv,vec2(504.,378.)-uv);
+      float margin=min(edge.x,edge.y);
+      if(margin<3.)continue;
+      vec3 loc=vec3(uv/vec2(504.,378.),centers[j].w);
+      vec3 field=textureLod(zSource,loc,0.).rgb;
+      if(field.b<=0.)continue;
+      float vz=dot(field.rg,vec2(.255,65.28));
+      float diff=abs(vz-pt.z)/(1.6*(.04+.014*pt.z));
+      if(diff>=1.)continue;
+      float a=1.-diff*diff;
+      float w=weights[j]*field.b*a*a*min(margin/25.,1.);
+      sum+=w;accum+=w*textureLod(texSource,loc,0.).rgb;
+    }
+    return original+.82*(accum-original*sum)/(sum+.06);
+ }
+ out vec4 frag;
+ void main(){
+   vec2 a=gl_PointCoord*2.-1.;
+   float d2=dot(a,a);
+   if(d2>1.)discard;
+   float zz=sqrt(1.-d2);
+   gl_FragDepth=(d-rad*.64*zz)/50.;
+   frag=vec4(textured?projected(col):col*(identify?1.:.958+.042*zz),1.);
+ }`;
+ const shader=(s,type)=>{let sh=gl.createShader(type);gl.shaderSource(sh,s);gl.compileShader(sh);if(!gl.getShaderParameter(sh,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(sh));return sh};
+ program=gl.createProgram();
+ gl.attachShader(program,shader(VS,gl.VERTEX_SHADER));gl.attachShader(program,shader(FS,gl.FRAGMENT_SHADER));
+ gl.linkProgram(program);if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));
+ gl.useProgram(program);gl.enable(gl.DEPTH_TEST);gl.disable(gl.DITHER);gl.clearColor(0,0,0,0);
+ for(let s of 'eye side up fwd lo hi focal rad halfSize orthographic identify textured rot centers weights srcF zSource texSource'.split(' '))uni[s]=gl.getUniformLocation(program,s);
+ gl.uniform1i(uni.zSource,1);gl.uniform1i(uni.texSource,2);
+}
+function bytes(s){const raw=atob(s),b=new Uint8Array(raw.length);for(let i=0;i<b.length;++i)b[i]=raw.charCodeAt(i);return b}
+const full={};
+let fullOn=true;
+function bufferFor(k){
+ return fullOn&&full[k]&&(!compare||[...duo].every(v=>full[v]))?full[k]:cache[k]
+}
+async function loadVerified(buf){
+ const match=Object.keys(layers).find(k=>layers[k].bytes===buf.byteLength);
+ if(!match)throw Error('请选择 clouds 内的原始 PLY。');
+ const hash=new Uint8Array(await crypto.subtle.digest('SHA-256',buf));
+ if(Array.from(hash,v=>v.toString(16).padStart(2,'0')).join('')!==layers[match].digest)throw Error('校验不符，请选择原始 PLY。');
+ if(full[match])return match;
+ const n=layers[match].size,v=new DataView(buf),xyz=new Float32Array(3*n),rgb=new Uint8Array(3*n);
+ for(let i=0,j=buf.byteLength-15*n;i<3*n;i+=3,j+=15){
+   xyz[i]=v.getFloat32(j,true)*1000;xyz[i+1]=v.getFloat32(j+4,true)*1000;xyz[i+2]=v.getFloat32(j+8,true)*1000;
+   rgb[i]=v.getUint8(j+12);rgb[i+1]=v.getUint8(j+13);rgb[i+2]=v.getUint8(j+14)
+ }
+ const vao=gl.createVertexArray();gl.bindVertexArray(vao);
+ for(const [a,arr,type] of [[0,xyz,gl.FLOAT],[1,rgb,gl.UNSIGNED_BYTE]]){
+    const b=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,arr,gl.STATIC_DRAW);
+    gl.vertexAttribPointer(a,3,type,a===1,0,0);gl.enableVertexAttribArray(a)
+ }
+ if(gl.getError()!==gl.NO_ERROR)throw Error('显存不足，可使用抽样版。');
+ full[match]={vao,n,xyz,full:true};return match
+}
+async function importFull(list){
+ if(fallback||$('highE').disabled)return;
+ $('highE').disabled=$('loadRaw').disabled=true;
+ const msg=$('fileStatus');msg.textContent='正在读取并核对点云…';stop();
+ try{
+   const keys=[];
+   if(!list){
+     if(!full.E){
+       const ds=new Blob([bytes("/*HD_E*/")]).stream().pipeThrough(new DecompressionStream('deflate'));
+       await loadVerified(await new Response(ds).arrayBuffer())
+     }
+     keys.push("E")
+   }else for(const f of list){
+     if(!Object.values(layers).some(v=>v.bytes===f.size))throw Error('请选择 clouds 内的原始 PLY。');
+     keys.push(await loadVerified(await f.arrayBuffer()))
+   }
+   fullOn=true;
+   if(!list){reset(4);await changeLayer('E');await switchTexture(true)}
+   else if(compare&&keys.every(k=>duo.includes(k)))await changeLayer(mode,true);
+   else if(keys.includes('B')&&keys.includes('E')){duo='BE';await changeLayer('E',true)}
+   else if(keys.includes('A')&&keys.includes('B')){duo='AB';await changeLayer('B',true)}
+   else await changeLayer(keys[0]);
+   if(list||projecting)msg.textContent='已校验全量点云　'+Object.keys(full).join(' / ');
+ }catch(e){msg.textContent=e.message;updateView();paint()}
+ finally{$('highE').disabled=$('loadRaw').disabled=fallback;$('plyFiles').value=''}
+}
+$('highE').onclick=()=>importFull();
+$('loadRaw').onclick=()=>$('plyFiles').click();
+$('plyFiles').onchange=e=>{if(e.target.files.length)importFull([...e.target.files])};
+$('detailToggle').onclick=()=>{fullOn=!fullOn;changeLayer(mode,compare)};
+async function decode(k){
+ let l=layers[k],n=l.n;
+ const ds=new Blob([bytes(l.zip)]).stream().pipeThrough(new DecompressionStream("deflate"));
+ const buf=await new Response(ds).arrayBuffer();
+ if(buf.byteLength!==n*9)throw Error('点云字节数不符');
+ let a=new Int16Array(buf,0,3*n),xyz=new Int16Array(n*3);
+ for(let j=0;j<3;j++){let pos=0;for(let i=0;i<n;i++){pos+=a[j*n+i];xyz[3*i+j]=pos}}
+ let vao=gl.createVertexArray();gl.bindVertexArray(vao);
+ const upload=(idx,x,type,normal)=>{let b=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,x,gl.STATIC_DRAW);gl.vertexAttribPointer(idx,3,type,normal,0,0);gl.enableVertexAttribArray(idx)};
+ upload(0,xyz,gl.SHORT,false);upload(1,new Uint8Array(buf,6*n,3*n),gl.UNSIGNED_BYTE,true);
+ return {vao,n,xyz}
+}
+function errStatic(e){
+ fallback=true;stop();compare=measure=false;feedback('当前环境无法显示实时点云，已切换到静态图。请用新版 Chrome 或 Edge 打开。');
+ c.hidden=true;$('still').hidden=false;for(let id of ['highE','loadRaw','measure','compare','expandDual','cut','radius','level','spin','plus','minus','reset'])$(id).disabled=true;
+ updateView();$('level').disabled=true;
+}
+let wait={};
+async function changeLayer(k,dual=false){
+ const ticket=++loading;mode=k;compare=dual;measure=false;samples=[];stop();updateView();feedback();
+ if(fallback){errStatic();return}
+ try{
+  const need=dual?[...duo]:[mode];
+  if(need.some(s=>!cache[s]))feedback('载入彩色点云…');
+  await Promise.all(need.map(async s=>{cache[s]=await(wait[s]??=decode(s))}));
+  if(ticket!==loading)return;
+  isReady=true;feedback();paint()
+ }catch(e){console.error(e);errStatic(e)}
+}
+function reset(i=idx){
+ stop();idx=i;zoom=1;cut=idx<3;measure=false;samples=[];$('level').value=2.43;$('radius').value=1;split=.5;
+ const [eye,tar,o,f]=cameras[idx],r=sub(eye,tar),d=dist(r);
+ preset={origin:eye.slice(),target:tar.slice(),yaw:Math.atan2(r[1],r[0]),pitch:Math.asin(r[2]/d),dist:d,ortho:o,fov:f};
+ if(idx===2){preset.pitch=Math.PI/2-.0001;preset.yaw=0}
+ feedback();updateView();paint()
+}
+function matrix(){
+ let h=c.height,w=c.width,q=preset,a=q.yaw,b=q.pitch,of=[Math.cos(b)*Math.cos(a),Math.cos(b)*Math.sin(a),Math.sin(b)],fwd=mul(of,-1),side=norm(cross(fwd,[0,0,1])),up=cross(side,fwd);
+ let ortho=!!q.ortho,eye=ortho?add(q.target,mul(of,q.dist)):q.origin;
+ let focal=ortho?Math.min(w/q.ortho,h/(idx===2?5.9:7.98))*zoom:Math.max(w,h*1.08)*zoom/(2*Math.tan(q.fov*Math.PI/360));
+ let lo=[-20,-20,-20],hi=[20,20,20];
+ if(cut){
+   lo=[-.19,-.19,-.12];hi=[3.97,8.84,Number($('level').value)];
+   if(ortho&&b<1.395){
+    if(of[0]>.14)hi[0]=3.53;else if(of[0]<-.14)lo[0]=.24;
+    if(of[1]>.085)hi[1]=8.07;else if(of[1]<-.085)lo[1]=.32
+   }
+ }
+ return {eye,side,up,fwd,focal,ortho,lo:mul(lo,1000),hi:mul(hi,1000)}
+}
+function draw(k,picking=false){
+ const buf=bufferFor(k);if(!buf)return;
+ const {eye,side,up,fwd,lo,hi,ortho,focal}=cam;
+ for(let [key,value] of Object.entries({eye,side,up,fwd,lo,hi}))gl.uniform3fv(uni[key],value);
+ gl.uniform2f(uni.halfSize,c.width*.5,c.height*.5);gl.uniform1i(uni.orthographic,+ortho);
+ gl.uniform1i(uni.identify,+picking);gl.uniform1f(uni.focal,focal);
+ gl.uniform1f(uni.rad,(buf.full?(ortho?.011:.0135):(ortho?.0205:.023))*Number($('radius').value));
+ setTexturing(k,picking);gl.bindVertexArray(buf.vao);gl.drawArrays(gl.POINTS,0,buf.n);
+}
+function paint(picking=false){
+ if(fallback||!preset||pane!=='room'||!isReady)return;
+ cam=matrix();gl.viewport(0,0,c.width,c.height);gl.disable(gl.SCISSOR_TEST);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+ if(compare){
+  const x=Math.round(split*c.width);gl.enable(gl.SCISSOR_TEST);gl.scissor(0,0,x,c.height);draw(duo[0]);
+  gl.scissor(x,0,c.width-x,c.height);draw(duo[1]);gl.disable(gl.SCISSOR_TEST)
+ }else draw(mode,picking);
+ if(!picking)drawMarkers()
+}
+function repaint(){
+ if(!raf)raf=requestAnimationFrame(()=>{raf=0;paint()})
+}
+function resize(){
+ if(pane!=='room')return;
+ $('measure-hint').textContent=fallback?'静态视角预览':matchMedia('(max-width:800px)').matches?'单指旋转　双指平移和缩放':'拖动旋转　右键平移　滚轮缩放';
+ const d=Math.min(window.devicePixelRatio||1,1.75,2200/stage.clientWidth);
+ for(let a of [c,ink]){a.width=Math.round(stage.clientWidth*d);a.height=Math.round(stage.clientHeight*d)}
+ paint()
+}
+function screen(p){
+ const r=sub(p,cam.eye),z=dot(r,cam.fwd);if(z<.05)return null;
+ const m=cam.focal/(cam.ortho?1:z);
+ return [c.width*.5+m*dot(r,cam.side),c.height*.5-m*dot(r,cam.up)]
+}
+function drawMarkers(){
+ const d=ink.getContext('2d'),ratio=c.width/stage.clientWidth;
+ d.clearRect(0,0,c.width,c.height);
+ if(!measure||!samples.length)return;
+ const a=samples.map(screen);if(a.some(q=>!q))return;
+ d.lineWidth=2*ratio;d.strokeStyle='#c2f095';d.fillStyle='#0d171e';d.beginPath();d.moveTo(...a[0]);
+ if(a[1])d.lineTo(...a[1]);d.stroke();
+ a.forEach(q=>{d.beginPath();d.arc(q[0],q[1],5*ratio,0,2*Math.PI);d.fill();d.stroke()});
+ if(a.length>1){
+  const str=dist(sub(...samples)).toFixed(3)+' m',mid=mul(add(...a),.5);
+  d.font='bold '+(15*ratio)+'px Consolas,monospace';d.textAlign='center';d.textBaseline='middle';
+  d.fillStyle='#102018';d.fillRect(mid[0]-49*ratio,mid[1]-14*ratio,98*ratio,28*ratio);d.fillStyle='#c2f095';d.fillText(str,...mid);
+ }
+}
+function pick(e){
+ if(!bufferFor(mode))return;
+ const b=c.getBoundingClientRect(),x=clamp(Math.round((e.clientX-b.left)*c.width/b.width),3,c.width-4),y=clamp(Math.round((b.bottom-e.clientY)*c.height/b.height),3,c.height-4);
+ paint(true);
+ const px=new Uint8Array(7*7*4);gl.readPixels(x-3,y-3,7,7,gl.RGBA,gl.UNSIGNED_BYTE,px);
+ let best=-1,cost=99;
+ for(let i=0;i<49;i++){
+  let k=4*i,idx=(px[k]+256*px[k+1]+65536*px[k+2])-1,d=(i%7-3)**2+(Math.floor(i/7)-3)**2;
+  if(px[k+3]===255&&idx>=0&&idx<bufferFor(mode).n&&d<cost){
+     let p=Array.from(bufferFor(mode).xyz.slice(3*idx,3*idx+3),v=>v*.001),s=screen(p);
+     if(s&&Math.hypot(s[0]-x,s[1]-(c.height-y))<24){best=idx;cost=d}
+  }
+ }
+ if(best>=0){
+  if(samples.length===2)samples=[];
+  samples.push(Array.from(bufferFor(mode).xyz.slice(best*3,best*3+3),v=>v*.001));
+  feedback(samples.length===1?'已选第一点，请点击终点。':'直线距离 '+dist(sub(...samples)).toFixed(3)+' m　·　再次点击重新测量')
+ }else feedback('这里没有可选点，请点在可见表面上。');
+ paint()
+}
+function stop(){
+ spin=false;cancelAnimationFrame(anim);toggle('spin',false);
+ $('spin').querySelector('span').textContent=idx<3?'自动环绕':'自动转头'
+}
+function orbit(){
+ if(spin){stop();return}
+ spin=true;toggle('spin',true);$('spin').querySelector('span').textContent='暂停';
+ let now=performance.now();
+ function step(t){if(!spin)return;preset.yaw+=Math.min(.055,(t-now)/1000)*.235;now=t;paint();anim=requestAnimationFrame(step)}
+ anim=requestAnimationFrame(step)
+}
+function setZoom(z){zoom=clamp(z,.42,5.5);$('mag').textContent=Math.round(100*zoom)+'%';repaint()}
+function pan(dx,dy){
+ let s=(cam.ortho?1:Math.min(2.1,preset.dist))/cam.focal*c.width/stage.clientWidth;
+ let move=add(mul(cam.side,-s*dx),mul(cam.up,s*dy));
+ let ref=cam.ortho?'target':'origin';
+ preset[ref]=add(preset[ref],move).map((k,i)=>clamp(k,[-3,-3,-1][i],[7,12,7][i]));
+}
+let pointers=new Map(),dragged=0;
+c.oncontextmenu=e=>e.preventDefault();
+c.onpointerdown=e=>{if(!isReady)return;stop();c.setPointerCapture(e.pointerId);pointers.set(e.pointerId,[e.clientX,e.clientY]);dragged=0};
+c.onpointermove=e=>{
+ if(!pointers.has(e.pointerId)||!cam)return;
+ const a=pointers.get(e.pointerId),b=[e.clientX,e.clientY],d=sub(b,a);
+ dragged+=dist(d);
+ if(pointers.size>1){
+  let other=Array.from(pointers).find(([key])=>key!==e.pointerId)[1];
+  pan(d[0]/2,d[1]/2);setZoom(zoom*dist(sub(b,other))/Math.max(2,dist(sub(a,other))));dragged=100
+ }else if(e.buttons===2||e.shiftKey||e.buttons===4)pan(...d);
+ else{preset.yaw-=d[0]*.007;preset.pitch=clamp(preset.pitch+d[1]*.006,-1.54,1.5707)}
+ pointers.set(e.pointerId,b);repaint()
+};
+c.onpointerup=e=>{if(pointers.has(e.pointerId)&&dragged<5&&measure)pick(e);pointers.delete(e.pointerId)};
+c.onpointercancel=c.onlostpointercapture=e=>pointers.delete(e.pointerId);
+c.addEventListener('wheel',e=>{e.preventDefault();setZoom(zoom*Math.exp(-e.deltaY*.0011))},{passive:false});
+$('drag').onpointerdown=e=>{$('drag').setPointerCapture(e.pointerId);stop()};
+$('drag').onpointermove=e=>{if(!$('drag').hasPointerCapture(e.pointerId))return;let b=c.getBoundingClientRect();split=clamp((e.clientX-b.left)/b.width,.055,.945);$('drag').style.left=100*split+'%';repaint()};
+$('drag').onkeydown=e=>{if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.stopPropagation();e.preventDefault();split=clamp(split+(e.key==='ArrowRight'?.05:-.05),.055,.945);$('drag').style.left=100*split+'%';repaint()}};
+$('plus').onclick=()=>setZoom(zoom*1.2);$('minus').onclick=()=>setZoom(zoom/1.2);
+$('spin').onclick=orbit;$('reset').onclick=()=>reset();
+$('measure').onclick=()=>{stop();compare=false;measure=!measure;samples=[];feedback(measure?'依次点击两个可见点。按 Esc 退出。':'');updateView();paint()};
+function dualMode(pair){let next=!compare||duo!==pair;duo=pair;split=.5;changeLayer(pair[1],next)}
+$('compare').onclick=()=>dualMode('AB');
+$('expandDual').onclick=()=>dualMode('BE');
+$('cut').onclick=()=>{cut=!cut;samples=[];feedback(measure?'请重新选点。':'');updateView();paint()};
+$('level').oninput=$('radius').oninput=()=>{if(samples.length){samples=[];feedback('请重新选点。')}updateView();repaint()};
+for(let b of all('#layers [data-layer]'))b.onclick=()=>changeLayer(b.dataset.layer);
+for(let i=0;i<6;i++){let b=document.createElement('button');b.innerHTML='<span>'+names[i]+'</span>';b.title='视角 '+(i+1);b.onclick=()=>{reset(i);b.scrollIntoView({behavior:'smooth',block:'nearest',inline:'nearest'})};$('presets').append(b)}
+
+const labels={support:'支持',test:'测试',dev:'开发'};
+let showDots=true,loadedImage=null,activeShot=null,chosenRay=-1,mapMode="all";
+function showPhoto(j){
+ photo=(j+data.images.length)%data.images.length;
+ const record=data.images[photo];$('photoSelect').value=photo;
+ all('#shots button').forEach((b,i)=>{b.classList.toggle('active',i===photo);if(i===photo)$('shots').scrollLeft=b.offsetLeft-$('shots').clientWidth/2+45});
+ $('imgname').innerHTML=record.name+'　'+labels[record.role]+'视角';
+ $('usage').textContent=record.role==='support'?'B 读取此视角的稀疏深度，A 只读取图像和内参。':record.role==='test'?'该视角的深度仅用于测试。两组推理都可以看到它的 RGB 图像。':'该视角的深度用于开发阶段的方案比较，两组推理均未读取。';
+ $('stats').innerHTML='<br>'+row('原图投影点数',number(record.n))+row('B 的深度输入像素',number(record.supplied))+row('虚拟相机水平视场','101°');
+ const image=new Image();image.onload=()=>{if(record!==data.images[photo])return;loadedImage=image;activeShot=record;chosenRay=-1;
+ if(mapMode==='in'&&record.role!=='support')mapMode='all';
+ pixelControls();paintPhoto()};image.src=record.image
+}
+function pixelControls(){
+ const error=mapMode==='A'||mapMode==='B',rec=activeShot;
+ $('inputDots').hidden=rec.role!=='support';
+ all('#mapStyles button').forEach(b=>toggleBtn(b,b.dataset.show===mapMode));
+ $('barLow').textContent=error?'小　0 cm':'近　0.45 m';
+ $('barHigh').textContent=error?'≥ 20 cm　大':'7.50 m　远';
+ $('cmap').style.background='linear-gradient(to right,'+(error?data.errors:data.colors).filter((_,i)=>i%5===0).map(c=>'rgb('+c.join(',')+')').join(',')+')';
+ $('mapExplanation').textContent=error?mapMode+' 的绝对深度误差。越亮表示偏差越大，20 cm 以上用同一亮色。'+(rec.role==='support'?'支持图的部分测量已作为 B 的输入，不计入测试。':''):mapMode==='in'?'这些像素在遮挡清理后实际进入 B 的前馈推理，未对稀疏区域填孔。':'曝光中心前后各 55 毫秒的投影点。暖色近，冷色远。同一像素可能收到多条回波。';
+}
+function reportRay(){
+ const rec=activeShot,ray=rec.grid,i=chosenRay;
+ if(i<0){$('pixelRead').hidden=true;$('readPrompt').hidden=false;return}
+ $('pixelRead').hidden=false;$('readPrompt').hidden=true;
+ const z=ray[i+2];
+ $('selectedXY').textContent='像素 ('+ray[i]+', '+ray[i+1]+')';
+ $('rangeValue').textContent='雷达 '+z.toFixed(3)+' m';
+ $('pickedA').textContent='A　'+ray[i+3].toFixed(3)+' m　误差 '+(100*Math.abs(ray[i+3]-z)).toFixed(2)+' cm';
+ $('pickedB').textContent='B　'+ray[i+4].toFixed(3)+' m　误差 '+(100*Math.abs(ray[i+4]-z)).toFixed(2)+' cm';
+ $('pixelStatus').textContent=ray[i+5]?'该测量已用于 B 的推理':'该测量未输入网络';
+}
+function paintPhoto(){
+ if(!loadedImage||!activeShot)return;
+ const d=$('photo').getContext('2d'),alpha=Number($('opacity').value)/100;
+ const record=activeShot,error=mapMode==='A'||mapMode==='B';
+ if(error)d.filter='grayscale(100%)';
+ d.globalAlpha=1;d.drawImage(loadedImage,0,0);d.filter='none';$('alphaVal').textContent=Math.round(alpha*100)+'%';
+ const grid=record.grid??=new Float32Array(bytes(record.rays).buffer);
+ $('pixelRead').hidden=true;$('readPrompt').hidden=false;
+ if(!showDots||alpha===0)return;
+ d.fillStyle='rgba(4,12,18,'+((error?.55:.29)*alpha)+')';d.fillRect(0,0,1120,840);
+ d.globalAlpha=alpha;d.strokeStyle='#10191ec9';d.lineWidth=.75;
+ const point=(u,v,r,col)=>{
+  d.fillStyle='rgb('+col.join(',')+')';d.beginPath();d.arc(u,v,r,0,2*Math.PI);d.fill();d.stroke()
+ };
+ if(mapMode==='all'){
+   let p=record.arr??=new Uint16Array(bytes(record.dots).buffer);
+   for(let i=0;i<p.length;i+=3)point(p[i]/10,p[i+1]/10,2.05,data.colors[clamp(Math.round((p[i+2]-450)*255/7050),0,255)]);
+ }else{
+   for(let j=0;j<grid.length;j+=6){
+    if(mapMode==='in'&&!grid[j+5])continue;
+    const delta=Math.abs(grid[j+2]-grid[j+(mapMode==='A'?3:4)]);
+    const col=error?data.errors[clamp(Math.round(delta*1275),0,255)]:data.colors[clamp(Math.round((grid[j+2]-.45)*255/7.05),0,255)];
+    point((grid[j]+.5)*1120/504,(grid[j+1]+.5)*840/378,error?2.85:2.4,col)
+   }
+ }
+ d.globalAlpha=1;
+ if(chosenRay>=0){
+   let x=(grid[chosenRay]+.5)*1120/504,y=(grid[chosenRay+1]+.5)*840/378;
+   d.beginPath();d.arc(x,y,12,0,2*Math.PI);d.lineWidth=6;d.strokeStyle='#07111d';d.stroke();d.lineWidth=3;d.strokeStyle='#ffffff';d.stroke()
+ }
+ reportRay()
+}
+function selectRay(ux,uy){
+ if(!showDots||!Number($('opacity').value)||!activeShot?.grid)return;
+ let a=activeShot.grid,best=Infinity,id=-1;
+ for(let i=0;i<a.length;i+=6){
+   if(mapMode==='in'&&!a[i+5])continue;
+   let d=(a[i]+.5-ux)**2+(a[i+1]+.5-uy)**2;
+   if(d<best){best=d;id=i}
+ }
+ chosenRay=id;paintPhoto()
+}
+$('photo').onclick=e=>{
+ const b=$('photo').getBoundingClientRect(),s=Math.min(b.width/504,b.height/378);
+ const x=(e.clientX-b.left-b.width/2)/s+252,y=(e.clientY-b.top-b.height/2)/s+189;
+ if(x>=0&&x<=504&&y>=0&&y<=378)selectRay(x,y)
+};
+$('photo').onkeydown=e=>{
+ if(e.key==='Enter'||e.key===' '){e.preventDefault();selectRay(252,189)}
+ if(e.key==='Escape'){chosenRay=-1;paintPhoto()}
+};
+$('clearPixel').onclick=()=>{chosenRay=-1;paintPhoto()};
+all('#mapStyles button').forEach(b=>b.onclick=()=>{
+ if(!activeShot)return;
+ mapMode=b.dataset.show;
+ if(mapMode==='in'&&chosenRay>=0&&!activeShot.grid[chosenRay+5])chosenRay=-1;
+ showDots=true;
+ if(Number($('opacity').value)===0)$('opacity').value=88;
+ toggle('overlay',true);pixelControls();paintPhoto();
+});
+for(let i=0;i<data.images.length;i++){
+ let item=data.images[i],b=document.createElement('button');
+ b.innerHTML='<span>'+item.name+'</span>';b.style.backgroundImage='url("'+item.image+'")';b.onclick=()=>showPhoto(i);
+ $('shots').append(b);$('photoSelect').add(new Option(item.name+'　'+labels[item.role]+'视角',i))
+}
+
+$('overlay').onclick=()=>{showDots=!showDots;toggle('overlay',showDots);paintPhoto()};
+$('opacity').oninput=()=>{showDots=true;toggle('overlay',true);paintPhoto()};
+$('prev').onclick=()=>showPhoto(photo-1);$('next').onclick=()=>showPhoto(photo+1);$('photoSelect').onchange=e=>showPhoto(+e.target.value);
+function scores(key){
+ run=key;
+ const d=data[key],s=d.results.test,a=s.A.macro,b=s.B.macro;
+ all('#runs button').forEach(q=>q.classList.toggle('active',q.dataset.run===key));
+ const cm=n=>(100*n).toFixed(2),f=n=>n.toFixed(4);
+ $('headline').textContent='深度误差从 '+cm(a.medae_m)+' 降至 '+cm(b.medae_m)+' 厘米';
+ $('testdef').textContent=d.recording+' · '+number(a.rays)+' 个测试像素。每个视角先求深度绝对误差的中位数，再对 8 个视角取均值。';
+ $('chart').innerHTML=s.A.per_view.map((q,i)=>{
+   let x=q.medae_m,y=s.B.per_view[i].medae_m;
+   return '<div class="pair"><span>'+q.name+'</span><div class="track">'+[x,y].map(v=>'<div style="width:'+v/.12*100+'%"><span>'+cm(v)+'</span></div>').join('')+'</div><span class="change '+(y>x?'bad':'')+'">'+(y>x?'+':'')+cm(y-x)+'</span></div>'
+ }).join('');
+ $('interpret').textContent='B 在 '+d.paired.wins+' 个视角改善，按视角平均的中位绝对误差下降 '+(d.paired.relative_change*100).toFixed(1)+'%。'+(key==='main'?'v28 和 v41 的误差上升。全局缩放对照 C 的中位误差略低于 B，但 B 的平均绝对误差与最差视角的中位误差更低。':'第二段录像中只有 v18 退化。该段也用于检查外参，未用于拟合外参。');
+ let methods=['A','B','C'];
+ $('table').innerHTML='<table><thead><tr><th>方法</th><th>中位 / cm</th><th>均值 / cm</th><th>AbsRel</th></tr></thead><tbody>'+methods.map(k=>'<tr><td>'+k+'</td><td>'+cm(s[k].macro.medae_m)+'</td><td>'+cm(s[k].macro.mae_m)+'</td><td>'+f(s[k].macro.absrel)+'</td></tr>').join('')+'</tbody></table>';
+ $('ratios').innerHTML=methods.map((k,i)=>row(k+'　'+['纯视觉','稀疏融合','全局缩放'][i],f(s[k].macro.median_ratio))).join('');
+}
+all('#runs button').forEach(b=>b.onclick=()=>scores(b.dataset.run));
+const held=data.checks.scenes,checkTypes=['A','B','C','E'],captionNames={A:'纯视觉',B:'稀疏融合',C:'全局缩放',E:'扩展取景'};
+let hIdx=held.findIndex(s=>s.key==='074_0'),hMode='E',prepared=false;
+function positionWipe(percent){
+ $('slideCheck').value=percent;
+ $('wipe').style.setProperty('--s',percent+'%');
+ $('frameDivider').hidden=percent===0||percent===100;
+ $('frameHints').firstElementChild.style.opacity=percent>=23?1:0;
+ $('frameHints').lastElementChild.style.opacity=percent<=65?1:0;
+ for(const [id,v] of [['allShot',percent===100],['bothShot',percent>0&&percent<100],['allCloud',percent===0]])toggle(id,v);
+}
+function checkTable(matrix,pooled){
+ let rows=checkTypes.map(k=>{
+   let q=matrix[k],v=pooled?data.checks.space[k].all.within_05:q.within;
+   return '<tr class="'+(hMode===k?'selected':'')+'"><td>'+k+'</td><td>'+(pooled?q.ssim_gray:q.ssim).toFixed(3)+'</td><td>'+(pooled?q.mae_rgb:q.mae).toFixed(2)+'</td><td>'+(v==null?'—':(v*100).toFixed(1)+'%')+'</td></tr>';
+ }).join('');
+ return '<table><thead><tr><th>结果</th><th>SSIM</th><th>RGB</th><th>'+(pooled?'邻近率':'深度命中')+'</th></tr></thead><tbody>'+rows+'</tbody></table>';
+}
+function compareShot(i=hIdx,model=hMode){
+ hIdx=(i+held.length)%held.length;hMode=model;
+ let item=held[hIdx],q=item.score[hMode],opt=$('timeChoice');
+ if(!prepared){
+  for(const [j,f] of held.entries()){
+    let t=f.key.replace('_',' / 镜头 ');
+    opt.add(new Option(t,j));
+    let b=document.createElement('button'),im=new Image(),span=document.createElement('span');
+    b.type='button';b.setAttribute('aria-label','查看预留 '+t);b.title=t;
+    im.src=f.rgb.ref;im.alt='';im.decoding='async';im.loading='lazy';
+    span.textContent=f.key.replace('_',' / ');
+    b.append(im,span);b.onclick=()=>compareShot(j);$('checkStrip').append(b)
+  }
+  for(let k of checkTypes){
+   const b=document.createElement('button');
+   b.textContent=k;b.dataset.model=k;b.title=k+' · '+captionNames[k];b.setAttribute('aria-label','对照 '+b.title);
+   b.onclick=()=>{if(Number($('slideCheck').value)===100)positionWipe(0);compareShot(hIdx,k)};
+   $('checkMethod').append(b)
+  }
+  positionWipe(47);prepared=true;
+ }
+ opt.value=String(hIdx);
+ $('reference').src=item.rgb.ref;
+ $('prediction').src=item.rgb[hMode];
+ $('methodCaption').textContent=hMode+'　'+captionNames[hMode];
+ $('frameCount').textContent='HELD OUT    /    '+String(hIdx+1).padStart(2,'0')+' OF 58';
+ $('frameName').textContent=hMode+' · '+captionNames[hMode];
+ $('frameDetails').innerHTML=row('图像有效覆盖',(q.area*100).toFixed(2)+'%')+row('雷达测量像素',number(q.n))+row('深度误差 ≤ 5 cm',q.n?(100*q.within).toFixed(2)+'%':'无测量');
+ $('viewDepth').textContent=q.n?'深度命中率比较可见表面和回波的 Z，未显示的像素计为未命中。':'本张没有满足范围与投影条件的回波，仅用于照片比较。';
+ $('frameStats').innerHTML=checkTable(item.score,false);
+ $('allStats').innerHTML=checkTable(data.checks.all,true);
+ $('frameNote').textContent='邻近率衡量 184,894 个雷达采样点中，距点云不超过 5 厘米的比例。C 整体缩放 A，E 增加俯仰取景和后处理。';
+ all('#checkMethod button').forEach(b=>toggleBtn(b,b.dataset.model===hMode));
+ all('#checkStrip button').forEach((b,j)=>{b.classList.toggle('active',j===hIdx);toggleBtn(b,j===hIdx)});
+ let strip=$('checkStrip'),b=strip.children[hIdx];
+ strip.scrollLeft+=b.getBoundingClientRect().left-strip.getBoundingClientRect().left-(strip.clientWidth-b.clientWidth)/2;
+}
+$('slideCheck').oninput=e=>positionWipe(Number(e.target.value));
+$('timeChoice').onchange=e=>compareShot(Number(e.target.value));
+$('timePrev').onclick=()=>compareShot(hIdx-1);
+$('timeNext').onclick=()=>compareShot(hIdx+1);
+$('allShot').onclick=()=>positionWipe(100);
+$('bothShot').onclick=()=>positionWipe(50);
+$('allCloud').onclick=()=>positionWipe(0);
+function page(k){
+ pane=k;stop();
+ all('nav button').forEach(b=>{b.classList.toggle('active',b.dataset.page===k);toggleBtn(b,b.dataset.page===k)});
+ all('.pane').forEach(p=>p.classList.toggle('active',p.id===k));
+ if(k==='room')resize();
+ if(k==='points')showPhoto(photo);
+ if(k==='checks')compareShot();
+ if(k==='scores')scores(run)
+}
+all('nav button').forEach(b=>b.onclick=()=>page(b.dataset.page));
+$('help').onclick=()=>$('manual').showModal();$('close').onclick=()=>$('manual').close();
+$('full').onclick=async()=>{try{if(document.fullscreenElement)await document.exitFullscreen();else await document.documentElement.requestFullscreen()}catch(e){$('manual').showModal()}};
+if(!document.fullscreenEnabled)$('full').hidden=true;
+document.addEventListener('keydown',e=>{
+ if(e.ctrlKey||e.metaKey||e.altKey||$('manual').open||/INPUT|SELECT/.test(e.target.tagName))return;
+ const k=e.key.toLowerCase();
+ if(k==='f')$('full').click();
+ if(pane==='room'){
+  if(k==='r')reset();if(k==='m')$('measure').click();if(k==='d')$('compare').click();
+  if(k==='e')$('expandDual').click();
+  if(k==='escape'){if(measure)$('measure').click();if(compare)dualMode(duo);stop()}
+  if(/^[1-6]$/.test(k))reset(Number(k)-1);
+  if(k==='arrowleft')reset((idx+5)%6);if(k==='arrowright')reset((idx+1)%6)
+ }
+ if(pane==='points'){if(k==='arrowleft')showPhoto(photo-1);if(k==='arrowright')showPhoto(photo+1)}
+ if(pane==='checks'){if(k==='arrowleft')compareShot(hIdx-1);if(k==='arrowright')compareShot(hIdx+1)}
+});
+new ResizeObserver(resize).observe(stage);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)stop()});
+c.addEventListener('webglcontextlost',e=>{e.preventDefault();errStatic()});
+c.addEventListener('webglcontextrestored',()=>location.reload());
+photo=5;
+try{initGL();resize();reset(0);changeLayer('B').then(()=>{if(location.hash==='#detail')importFull()})}catch(e){console.warn(e);errStatic(e)}
+</script></body></html>
