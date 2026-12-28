@@ -40,10 +40,15 @@ def camera(a, b):
     return T(np.stack([r, u, f, a], 1))
 
 
-def image(params, shot, w, h, ss=1):
+def image(params, shot, w, h, ss=1, blur=0.32, hdr=None, ev_shift=0.0):
     a, b, fov = shot
     m = camera(a, b)
-    s = splat(params, m, w * ss, h * ss, w * ss * 0.5 / np.tan(np.radians(fov / 2)), 0.32)[0][..., :3]
+    s = splat(params, m, w * ss, h * ss, w * ss * 0.5 / np.tan(np.radians(fov / 2)), blur)[0][..., :3]
+    if hdr is not None and abs(ev_shift) > 1e-6:
+        from room_recon.gaussian.hdr_model import apply_physical_exposure
+
+        t_ref = float(hdr["hdr_t_ref"].item())
+        s = apply_physical_exposure(s, t_ref, 0, hdr, residual=None, ev_shift=ev_shift)
     if ss > 1:
         s = fn.avg_pool2d(s.permute(2, 0, 1), ss, ss).permute(1, 2, 0)
     return torch.clamp(s * 255 + 0.5, 0, 255).byte().cpu().numpy()[:, :, ::-1].copy()

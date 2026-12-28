@@ -135,6 +135,9 @@ def parser():
     path(p, "checkpoint", "Gaussian training checkpoint, e.g. g4_mid.npz.")
     path(p, "cloud", "E_expanded.ply for the opening wipe.")
     path(p, "out", "New .mp4 file. Existing files are not overwritten.")
+    p.add_argument("--ss", type=int, default=1, help="Supersampling factor (e.g. 2 for 4K-to-1080p AA).")
+    p.add_argument("--blur", type=float, default=0.32, help="2D Gaussian low-pass filter variance (default 0.32).")
+    p.add_argument("--ev", type=float, default=0.0, help="Physical HDR EV exposure shift if checkpoint has HDR metadata.")
     p = sub("evaluate-gs-depth", "Evaluate rendered 3DGS depth against the 58 held-out LiDAR depth maps (CUDA).")
     path(p, "run", "Completed --showcase run containing data/holdout/test_ranges.npz.")
     path(p, "checkpoint", "Gaussian checkpoint .npz to evaluate.")
@@ -153,6 +156,9 @@ def parser():
     path(p, "right", "Right Gaussian checkpoint .npz (e.g. geolock).")
     p.add_argument("--left-label", default="Baseline")
     p.add_argument("--right-label", default="GeoLock")
+    p.add_argument("--ss", type=int, default=1, help="Supersampling factor (e.g. 2 for 4K-to-1080p AA).")
+    p.add_argument("--blur", type=float, default=0.32, help="2D Gaussian low-pass filter variance.")
+    p.add_argument("--right-ev", type=float, default=0.0, help="Physical HDR EV exposure shift for the right checkpoint.")
     output(p)
     p = sub("compare-grid", "Render an N-column off-trajectory RGB and depth ablation grid across multiple checkpoints (CUDA).")
     p.add_argument("--checkpoints", nargs="+", type=Path, required=True, help="Two or more checkpoint .npz paths.")
@@ -245,7 +251,7 @@ def execute(a):
             raise ValueError("--out must name a new .mp4 file")
         from room_recon.visualization.render_tour import movie
 
-        return movie(a.checkpoint, a.cloud, a.out)
+        return movie(a.checkpoint, a.cloud, a.out, ss=a.ss, blur=a.blur, ev_shift=a.ev)
     if task == "evaluate-gs-depth":
         require(a.run / "data/holdout/test_ranges.npz", a.checkpoint)
         layout = Paths.for_data(a.run / "data", a.run, a.out.parent)
@@ -286,7 +292,16 @@ def execute(a):
             raise ValueError("--out must be empty")
         from room_recon.visualization.render_off_trajectory import compare_models
 
-        return compare_models(a.left, a.right, a.out, left_label=a.left_label, right_label=a.right_label)
+        return compare_models(
+            a.left,
+            a.right,
+            a.out,
+            left_label=a.left_label,
+            right_label=a.right_label,
+            ss=a.ss,
+            blur=a.blur,
+            right_ev=a.right_ev,
+        )
     if task == "compare-grid":
         require(*a.checkpoints)
         if len(a.checkpoints) != len(a.labels) or len(a.checkpoints) < 2:

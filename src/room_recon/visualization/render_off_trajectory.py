@@ -9,8 +9,9 @@ import cv2
 import numpy as np
 import torch
 
-from room_recon.gaussian.checkpoints import load
+from room_recon.gaussian.checkpoints import load, load_meta
 from room_recon.gaussian.cuda_rasterizer import T, splat
+from room_recon.gaussian.hdr_model import apply_physical_exposure, init_hdr_params
 from room_recon.runtime import paths
 from room_recon.visualization.camera_paths import camera, image, shots, unit
 from room_recon.visualization.render_tour import FPS, H, L, W, _video_encoder_args, pose, sequence
@@ -28,12 +29,15 @@ OFF_TRAJ_SHOTS = [
 
 
 @torch.no_grad()
-def _render_rgb_depth(params, shot, w=960, h=540):
+def _render_rgb_depth(params, shot, w=960, h=540, blur=0.32, hdr=None, ev_shift=0.0):
     _, a, b, fov = shot
     m = camera(a, b)
     fx = w * 0.5 / np.tan(np.radians(fov / 2))
-    out, alpha, _, _ = splat(params, m, w, h, fx, blur=0.32, return_alpha=True)
-    rgb = torch.clamp(out[:, :, :3] * 255 + 0.5, 0, 255).byte().cpu().numpy()[:, :, ::-1].copy()
+    out, alpha, _, _ = splat(params, m, w, h, fx, blur=blur, return_alpha=True)
+    col = out[:, :, :3]
+    if hdr is not None and abs(ev_shift) > 1e-6:
+        col = apply_physical_exposure(col, float(hdr["hdr_t_ref"].item()), 0, hdr, residual=None, ev_shift=ev_shift)
+    rgb = torch.clamp(col * 255 + 0.5, 0, 255).byte().cpu().numpy()[:, :, ::-1].copy()
     a_np = alpha.cpu().numpy()
     z = np.where(a_np > 0.05, out[:, :, 3].cpu().numpy() / np.maximum(a_np, 1e-3), 0.0)
     zn = np.clip((z - 0.5) / 6.5, 0.0, 1.0)
@@ -65,18 +69,25 @@ def render_sheet(tag, *, checkpoint=None, out_dir=None):
     print("Saved off-trajectory stress test to", dest, flush=True)
 
 
-def compare_models(left_ckpt, right_ckpt, out_dir, *, left_label="Baseline", right_label="GeoLock"):
+def compare_models(
+    left_ckpt, right_ckpt, out_dir, *, left_label="Baseline", right_label="GeoLock", ss=1, blur=0.32, right_ev=0.0
+):
     """Generate side-by-side off-trajectory comparison grids and a split-screen 1080p tour MP4."""
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     p_left = load(Path(left_ckpt))[0]
     p_right = load(Path(right_ckpt))[0]
+    r_hdr = None
+    if abs(right_ev) > 1e-6:
+        meta = load_meta(Path(right_ckpt))
+        if "hdr_log_gamma" in meta:
+            r_hdr = init_hdr_params(float(meta["hdr_t_ref"].item()), meta=meta)
 
     rows = []
     for shot in OFF_TRAJ_SHOTS:
         name = shot[0]
-        l_rgb, l_dep, _ = _render_rgb_depth(p_left, shot, 640, 360)
-        r_rgb, r_dep, _ = _render_rgb_depth(p_right, shot, 640, 360)
+        l_rgb, l_dep, _ = _render_rgb_depth(p_left, shot, 640, 360, blur=blur)
+        r_rgb, r_dep, _ = _render_rgb_depth(p_right, shot, 640, 360, blur=blur, hdr=r_hdr, ev_shift=right_ev)
         for im, lbl in [
             (l_rgb, f"{left_label} | {name}"),
             (r_rgb, f"{right_label} | {name}"),
@@ -129,8 +140,8 @@ def compare_models(left_ckpt, right_ckpt, out_dir, *, left_label="Baseline", rig
                 for k in range(L):
                     t = k / (L - 1)
                     s = pose(j, t)
-                    left_im = image(p_left, s, W, H)
-                    right_im = image(p_right, s, W, H)
+                    left_im = image(p_left, s, W, H, ss=ss, blur=blur)
+                    right_im = image(p_right, s, W, H, ss=ss, blur=blur, hdr=r_hdr, ev_shift=right_ev)
                     # Smooth oscillating vertical divider between 30% and 70% width.
                     frac = 0.5 + 0.2 * math.sin(2.0 * math.pi * t)
                     split = int(W * frac)
