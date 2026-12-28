@@ -149,5 +149,35 @@ def compare_models(left_ckpt, right_ckpt, out_dir, *, left_label="Baseline", rig
     print("Wrote split comparison video:", mp4, flush=True)
 
 
+def compare_grid(checkpoints, labels, out_dir):
+    """Render an N-column side-by-side RGB and Turbo-depth ablation grid across all 6 off-trajectory shots."""
+    assert len(checkpoints) == len(labels) and len(checkpoints) >= 2
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    loaded = [load(Path(c))[0] for c in checkpoints]
+    tile_w, tile_h = 480, 270
+    rgb_rows = []
+    dep_rows = []
+    for shot in OFF_TRAJ_SHOTS:
+        name = shot[0]
+        r_tiles = []
+        d_tiles = []
+        for params, lbl in zip(loaded, labels):
+            rgb, dep, cov = _render_rgb_depth(params, shot, tile_w, tile_h)
+            tag_rgb = f"{lbl} | {name} (cov={cov:.2f})"
+            tag_dep = f"{lbl} depth | {name}"
+            cv2.putText(rgb, tag_rgb, (8, 22), 0, 0.48, (0, 0, 0), 3, cv2.LINE_AA)
+            cv2.putText(rgb, tag_rgb, (8, 22), 0, 0.48, (255, 255, 255), 1, cv2.LINE_AA)
+            cv2.putText(dep, tag_dep, (8, 22), 0, 0.48, (0, 0, 0), 3, cv2.LINE_AA)
+            cv2.putText(dep, tag_dep, (8, 22), 0, 0.48, (255, 255, 255), 1, cv2.LINE_AA)
+            r_tiles.append(rgb)
+            d_tiles.append(dep)
+        rgb_rows.append(np.hstack(r_tiles))
+        dep_rows.append(np.hstack(d_tiles))
+    cv2.imwrite(str(out / "compare_grid_rgb.jpg"), np.vstack(rgb_rows), [cv2.IMWRITE_JPEG_QUALITY, 95])
+    cv2.imwrite(str(out / "compare_grid_depth.jpg"), np.vstack(dep_rows), [cv2.IMWRITE_JPEG_QUALITY, 95])
+    print(f"Saved {len(checkpoints)}-way off-trajectory RGB & depth grids to", out, flush=True)
+
+
 if __name__ == "__main__":
     render_sheet(sys.argv[1])

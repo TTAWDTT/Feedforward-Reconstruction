@@ -92,8 +92,12 @@ Linux 与 Google Colab A100 同样支持完整训练与视频渲染。`room-reco
 room-recon build-cuda --arch auto
 room-recon train --run work/raw-run --model weights --mode geolock --out work/hd-geolock
 room-recon train --run work/raw-run --model weights --mode pro --out work/hd-pro
-room-recon evaluate-gs-depth --run work/raw-run --checkpoint work/hd-pro/g4_mid.npz --out work/gs_depth.json
-room-recon compare-tours --left work/hd-run/g4_mid.npz --right work/hd-pro/g4_mid.npz --out work/cmp
+room-recon train --run work/raw-run --model weights --mode hdr --out work/hd-hdr
+room-recon evaluate-gs-depth --run work/raw-run --checkpoint work/hd-hdr/g4_q3.npz --out work/gs_depth.json
+room-recon evaluate-hdr --run work/raw-run --checkpoint work/hd-hdr/g4_q3.npz --out work/hdr_eval.json
+room-recon extract-mesh --run work/raw-run --checkpoint work/hd-hdr/g4_q3.npz --out work/mesh
+room-recon compare-tours --left work/hd-run/g4_mid.npz --right work/hd-hdr/g4_q3.npz --out work/cmp
+room-recon compare-grid --checkpoints work/hd-run/g4_mid.npz work/hd-geolock/g4_mid.npz work/hd-pro/g4_q3.npz work/hd-hdr/g4_q3.npz --labels M1 M2 M3 M4 --out work/grid
 ```
 
 Colab A100 一键实验笔记本位于 [colab_a100_m1_m2.ipynb](notebooks/colab_a100_m1_m2.ipynb)。

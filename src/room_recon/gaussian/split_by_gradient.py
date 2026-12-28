@@ -7,6 +7,8 @@ from room_recon.gaussian.checkpoints import archive, load, load_meta
 from room_recon.gaussian.cuda_rasterizer import Rquat, T
 from room_recon.runtime import paths
 
+PER_GAUSSIAN_META = {"planar", "n_ref"}
+
 
 def split(src, dst, add):
     params, aff, poses = load(src)
@@ -27,11 +29,14 @@ def split(src, dst, add):
     out = [torch.cat([a[keep], a[take], a[take]], 0) for a in params]
     out[0][-len(k) :] += shift
     out[0][-2 * len(k) : -len(k)] -= shift
-    out_meta = {
-        key: torch.cat([val[keep], val[take], val[take]], 0) for key, val in meta.items()
-    } or None
+    out_meta = {}
+    for key, val in meta.items():
+        if key in PER_GAUSSIAN_META:
+            out_meta[key] = torch.cat([val[keep], val[take], val[take]], 0)
+        else:
+            out_meta[key] = val
     print("prune and split", len(w), "to", len(out[0]), flush=True)
-    archive(dst, out, aff, poses, meta=out_meta)
+    archive(dst, out, aff, poses, meta=out_meta or None)
 
 
 if __name__ == "__main__":

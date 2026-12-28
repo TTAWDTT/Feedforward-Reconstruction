@@ -18,10 +18,19 @@ def load(name):
 
 
 def load_meta(name):
-    """Load optional per-Gaussian metadata (e.g. planar flag, reference normals) if stored."""
+    """Load optional per-Gaussian and physical HDR metadata if stored."""
     with np.load(_resolve(name)) as c:
         out = {}
-        for key in ("planar", "n_ref"):
+        for key in (
+            "planar",
+            "n_ref",
+            "hdr_log_gamma",
+            "hdr_beta",
+            "hdr_log_shoulder",
+            "hdr_lens_gain",
+            "hdr_lens_bias",
+            "hdr_t_ref",
+        ):
             if key in c.files:
                 out[key] = T(c[key])
         return out

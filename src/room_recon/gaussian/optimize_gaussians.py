@@ -13,6 +13,14 @@ from scipy.spatial.transform import Rotation
 from room_recon.evaluation.heldout_photos import structural
 from room_recon.gaussian.checkpoints import archive, load, load_meta
 from room_recon.gaussian.cuda_rasterizer import Rquat, T, splat
+from room_recon.gaussian.hdr_model import (
+    apply_physical_exposure,
+    hdr_reg_loss,
+    init_hdr_params,
+    learnable_hdr_tensors,
+    summarize_hdr,
+    view_shutters,
+)
 from room_recon.hd_geometry.colorize_gaussian_seeds import mask
 from room_recon.hd_geometry.prepare_scan_support import img
 from room_recon.runtime import paths
@@ -43,23 +51,37 @@ def init(with_meta=False):
 
 
 @torch.no_grad()
-def dev(params, name):
+def dev(params, name, hdr=None):
     a = np.load(paths.holdout / "dev_ref.npz")["rgb"]
     b = read(paths.holdout / "dev_camera.json")
     metrics = []
+    hdr_metrics = []
+    dev_shutters = view_shutters(b)[0] if hdr is not None else None
     out = paths.out / name
     out.mkdir(exist_ok=True)
-    for r, im in zip(b, a):
-        q = splat(params, T(r["pose"]), 504, 378, Kmat(504, 378, 101)[0, 0])[0][:, :, :3].cpu().numpy()
-        c = np.clip(np.rint(q * 255), 0, 255).astype("u1")
+    for j, (r, im) in enumerate(zip(b, a)):
+        q_t = splat(params, T(r["pose"]), 504, 378, Kmat(504, 378, 101)[0, 0])[0][:, :, :3]
+        c = np.clip(np.rint(q_t.cpu().numpy() * 255), 0, 255).astype("u1")
         diff = c.astype("f") - im
         metrics.append(
             [np.abs(diff).mean(), structural(c, im).mean(), 10 * np.log10(255**2 / np.mean(diff**2))]
         )
         cv2.imwrite(str(out / ("%03d_%d.jpg" % (r["index"], r["stream"]))), c[..., ::-1])
+        if hdr is not None:
+            ph = apply_physical_exposure(q_t, float(dev_shutters[j]), int(r["stream"]), hdr, residual=None)
+            ch = np.clip(np.rint(ph.cpu().numpy() * 255), 0, 255).astype("u1")
+            dh = ch.astype("f") - im
+            hdr_metrics.append(
+                [np.abs(dh).mean(), structural(ch, im).mean(), 10 * np.log10(255**2 / np.mean(dh**2))]
+            )
     mean = np.mean(metrics, 0)
     print(name, "dev MAE SSIM PSNR", mean, flush=True)
-    save(out / "metrics.json", dict(metrics=np.array(metrics), mean=mean))
+    payload = dict(metrics=np.array(metrics), mean=mean)
+    if hdr is not None:
+        hmean = np.mean(hdr_metrics, 0)
+        print(name, "dev HDR-phys MAE SSIM PSNR", hmean, flush=True)
+        payload["hdr_mean"] = hmean
+    save(out / "metrics.json", payload)
     return float(mean[1])
 
 
@@ -166,7 +188,8 @@ def _resize_sh(params, sh_degree):
 
 def optimize(tag, N, w, base="none", sh=0, mode="baseline"):
     geolock = mode == "geolock"
-    pro = mode == "pro"
+    hdr_mode = mode == "hdr"
+    pro = mode in ("pro", "hdr")
     use_geo = geolock or pro
 
     v = read(paths.out / "views.json")
@@ -202,7 +225,17 @@ def optimize(tag, N, w, base="none", sh=0, mode="baseline"):
     cams = T(np.stack([r["cam"] for r in v]))
     random.seed(574)
     torch.manual_seed(574)
-    dev(params, tag + "_start")
+
+    hdr = None
+    shutters = None
+    lenses = None
+    if hdr_mode:
+        sh_arr, t_ref = view_shutters(v)
+        shutters = sh_arr
+        lenses = [int(r["lens"]) for r in v]
+        hdr = init_hdr_params(t_ref, meta=meta)
+
+    dev(params, tag + "_start", hdr=hdr)
     ims, masks = photos(v, w, h)
     depths = load_depth_targets(n, w, h) if use_geo else None
     ev_prior = exposure_priors(v) if use_geo else None
@@ -214,14 +247,23 @@ def optimize(tag, N, w, base="none", sh=0, mode="baseline"):
         rates = [a * 0.58 for a in rates]
     if tag == "g4":
         if pro:
-            rates = [0.00010, 0.0024, 0.0009, 0.012, 0.0026, 0.00075, 0.0028, 0.00010]
+            rates = [0.00010, 0.0024, 0.0009, 0.012, 0.0026, 0.00075, 0.0024 if hdr_mode else 0.0028, 0.00010]
         else:
             rates = [0.00012, 0.0028, 0.001, 0.014, 0.003, 0.00085, 0.0035, 0.00012]
     groups = [
         dict(params=[x.contiguous().requires_grad_()], lr=lr) for x, lr in zip(params + [aff, poses], rates)
     ]
+    n_core_groups = len(groups)
     params = [g["params"][0] for g in groups[:-2]]
     aff, poses = [g["params"][0] for g in groups[-2:]]
+
+    if hdr_mode:
+        hdr_lr = 0.004 if tag == "g1" else (0.0025 if tag in ("g2", "g3") else 0.0012)
+        for key in ("hdr_log_gamma", "hdr_beta", "hdr_log_shoulder", "hdr_lens_gain", "hdr_lens_bias"):
+            hdr[key] = hdr[key].contiguous().requires_grad_()
+        groups.append(dict(params=learnable_hdr_tensors(hdr), lr=hdr_lr))
+        rates.append(hdr_lr)
+
     opt = torch.optim.Adam(groups, eps=1e-10, fused=True)
     metrics = []
     buf = []
@@ -242,8 +284,8 @@ def optimize(tag, N, w, base="none", sh=0, mode="baseline"):
             if pro and tag == "g4":
                 cos_scale = 0.05 + 0.95 * 0.5 * (1.0 + math.cos(math.pi * frac))
                 for k, g in enumerate(groups):
-                    if k >= len(groups) - 2 and frac >= 0.75:
-                        # Freeze per-view affine and pose in the final 25% so canonical Gaussians settle cleanly.
+                    if k >= n_core_groups - 2 and frac >= 0.75:
+                        # Freeze per-view affine, pose, and global CRF in the final 25% so canonical Gaussians settle cleanly.
                         g["lr"] = 0.0
                     else:
                         g["lr"] = rates[k] * cos_scale
@@ -267,7 +309,10 @@ def optimize(tag, N, w, base="none", sh=0, mode="baseline"):
             alpha = None
         gt = ims[j].float() / 255
         s = aff[j]
-        col = out[:, :, :3] * s[:3].exp() + s[3:]
+        if hdr_mode:
+            col = apply_physical_exposure(out[:, :, :3], float(shutters[j]), lenses[j], hdr, residual=s)
+        else:
+            col = out[:, :, :3] * s[:3].exp() + s[3:]
         keep = masks[j]
 
         if pro:
@@ -286,19 +331,30 @@ def optimize(tag, N, w, base="none", sh=0, mode="baseline"):
             loss = (keep * (0.76 * rgb + 0.24 * (1 - ssim(col, gt)))).mean()
 
         if use_geo:
-            lum = s[:3].mean()
-            tint = (s[:3] - lum).square().mean()
-            loss = (
-                loss
-                + 0.006 * (lum - ev_prior[j]).square()
-                + (0.050 if pro else 0.045) * tint
-                + 0.20 * s[3:].square().sum()
-                + 0.5 * p[:3].square().sum()
-                + 0.07 * p[3:].square().sum()
-            )
-            if pro:
-                # Zero-mean exposure anchor prevents global brightness drift when rendering test views (aff=0).
-                loss = loss + 0.08 * aff.mean(0).square().sum()
+            if hdr_mode:
+                # Physical HDR model carries the shutter & lens exposure; tightly regularize per-view residual.
+                loss = (
+                    loss
+                    + 0.035 * s[:3].square().sum()
+                    + 0.35 * s[3:].square().sum()
+                    + 0.15 * aff.mean(0).square().sum()
+                    + hdr_reg_loss(hdr)
+                    + 0.5 * p[:3].square().sum()
+                    + 0.07 * p[3:].square().sum()
+                )
+            else:
+                lum = s[:3].mean()
+                tint = (s[:3] - lum).square().mean()
+                loss = (
+                    loss
+                    + 0.006 * (lum - ev_prior[j]).square()
+                    + (0.050 if pro else 0.045) * tint
+                    + 0.20 * s[3:].square().sum()
+                    + 0.5 * p[:3].square().sum()
+                    + 0.07 * p[3:].square().sum()
+                )
+                if pro:
+                    loss = loss + 0.08 * aff.mean(0).square().sum()
 
             # Differentiable LiDAR depth locking with glass-penetration outlier guard.
             w_depth = (
@@ -313,7 +369,6 @@ def optimize(tag, N, w, base="none", sh=0, mode="baseline"):
                 if i >= 200:
                     with torch.no_grad():
                         diff_z = z_gt - z_hat
-                        # Ignore LiDAR rays penetrating glass to distant outdoor surfaces or edge jumps.
                         max_front = 0.38 if pro else 0.45
                         max_abs = 0.80 if pro else 0.85
                         valid_z = valid_z & (diff_z < max_front) & (diff_z.abs() < max_abs)
@@ -358,7 +413,6 @@ def optimize(tag, N, w, base="none", sh=0, mode="baseline"):
         loss = loss + anchor_w * ((params[0] - initial).square()).mean()
         if len(params) > 5:
             if pro and planar_mask is not None:
-                # Planar diffuse walls get stronger SH-1 damping; non-planar objects keep full SH-2.
                 sh_pl = params[5][planar_mask, :, :3]
                 sh_np = params[5][~planar_mask]
                 if len(sh_pl):
@@ -383,6 +437,12 @@ def optimize(tag, N, w, base="none", sh=0, mode="baseline"):
             params[4].clamp_(-0.12, 1.16)
             poses[:, :3].clamp_(-0.042, 0.042)
             poses[:, 3:].clamp_(-0.065, 0.065)
+            if hdr_mode:
+                hdr["hdr_log_gamma"].clamp_(math.log(1.5), math.log(3.0))
+                hdr["hdr_beta"].clamp_(0.15, 2.5)
+                hdr["hdr_log_shoulder"].clamp_(-6.0, 1.5)
+                hdr["hdr_lens_gain"].clamp_(-0.25, 0.25)
+                hdr["hdr_lens_bias"].clamp_(-0.04, 0.04)
             if len(params) > 5:
                 if pro and planar_mask is not None:
                     pl3 = planar_mask[:, None, None]
@@ -412,8 +472,12 @@ def optimize(tag, N, w, base="none", sh=0, mode="baseline"):
             step_1 = i + 1
             if step_1 in save_steps:
                 suffix = tag + save_steps[step_1]
-                archive(suffix, params, aff, poses, meta=meta if use_geo else None)
-                dev(params, suffix)
+                save_meta = dict(meta) if use_geo else None
+                if hdr_mode and save_meta is not None:
+                    save_meta.update(hdr)
+                    print(suffix, "HDR params:", summarize_hdr(hdr), flush=True)
+                archive(suffix, params, aff, poses, meta=save_meta)
+                dev(params, suffix, hdr=hdr)
     np.save(paths.out / (tag + "_grad.npy"), torch.stack([grad, cnt], 1).cpu().numpy())
     save(paths.out / (tag + "_loss.json"), metrics)
 

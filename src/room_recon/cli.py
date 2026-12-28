@@ -33,7 +33,10 @@ GPU_TASKS = {
     "replay",
     "evaluate-checkpoint",
     "evaluate-gs-depth",
+    "evaluate-hdr",
+    "extract-mesh",
     "compare-tours",
+    "compare-grid",
     "check-cuda",
 }
 SNAPSHOT_HELP = "External main snapshot with reproduce/data, evidence and clouds. Not included in Git."
@@ -112,9 +115,9 @@ def parser():
     output(p)
     p.add_argument(
         "--mode",
-        choices=("baseline", "geolock", "pro"),
+        choices=("baseline", "geolock", "pro", "hdr"),
         default="baseline",
-        help="Training mode: baseline (SH-1), geolock (M2 depth lock + SH-2), or pro (M3 multi-angle + planar-gated SH-2 + annealed polish).",
+        help="Training mode: baseline (SH-1), geolock (M2), pro (M3), or hdr (M4 physical-shutter HDR + mesh).",
     )
     p = sub("render-tour", "Render the 40 s silent 1080p tour with CUDA and FFmpeg (NVENC or libx264).")
     path(p, "checkpoint", "Gaussian training checkpoint, e.g. g4_mid.npz.")
@@ -124,11 +127,24 @@ def parser():
     path(p, "run", "Completed --showcase run containing data/holdout/test_ranges.npz.")
     path(p, "checkpoint", "Gaussian checkpoint .npz to evaluate.")
     path(p, "out", "Output JSON file for rendered 3DGS depth metrics.")
+    p = sub("evaluate-hdr", "Evaluate fixed-exposure and physical-shutter HDR accuracy on 58 held-out views (CUDA).")
+    path(p, "run", "Completed --showcase run containing data/holdout and clouds/E_expanded.ply.")
+    path(p, "checkpoint", "HDR Gaussian checkpoint .npz containing learned physical CRF metadata.")
+    path(p, "out", "Output JSON file for dual HDR evaluation metrics.")
+    p = sub("extract-mesh", "Extract a watertight textured triangle mesh (PLY + OBJ) from a trained 3DGS checkpoint (CUDA).")
+    path(p, "run", "Completed --showcase run containing data/holdout.")
+    path(p, "checkpoint", "Gaussian checkpoint .npz inside a training directory with views.json.")
+    p.add_argument("--voxel-size", type=float, default=0.015, help="TSDF voxel size in meters (default 0.015).")
+    output(p)
     p = sub("compare-tours", "Render side-by-side off-trajectory images and a split-screen comparison tour (CUDA).")
     path(p, "left", "Left Gaussian checkpoint .npz (e.g. baseline).")
     path(p, "right", "Right Gaussian checkpoint .npz (e.g. geolock).")
     p.add_argument("--left-label", default="Baseline")
     p.add_argument("--right-label", default="GeoLock")
+    output(p)
+    p = sub("compare-grid", "Render an N-column off-trajectory RGB and depth ablation grid across multiple checkpoints (CUDA).")
+    p.add_argument("--checkpoints", nargs="+", type=Path, required=True, help="Two or more checkpoint .npz paths.")
+    p.add_argument("--labels", nargs="+", required=True, help="Matching labels for each checkpoint.")
     output(p)
     p = sub("hashes", "Verify an external snapshot against its SHA256SUMS.txt. The manifest is not in Git.")
     path(p, "snapshot", "Directory containing SHA256SUMS.txt and the files it lists.")
@@ -228,6 +244,29 @@ def execute(a):
 
         mod.paths = layout
         return mod.evaluate_gs_depth(a.checkpoint.stem, "test", checkpoint=a.checkpoint, out_file=a.out)
+    if task == "evaluate-hdr":
+        require(a.run / "data/holdout/test_camera.json", a.run / "clouds/E_expanded.ply", a.checkpoint)
+        layout = Paths.for_data(a.run / "data", a.run, a.out.parent)
+        import room_recon.runtime as rt
+
+        rt.paths = layout
+        import room_recon.evaluation.evaluate_hdr as mod
+
+        mod.paths = layout
+        return mod.evaluate_hdr(a.checkpoint.stem, "test", checkpoint=a.checkpoint, out_file=a.out)
+    if task == "extract-mesh":
+        require(a.run / "data/holdout/test.npz", a.checkpoint, a.checkpoint.parent / "views.json")
+        a.out.mkdir(exist_ok=True, parents=True)
+        layout = Paths.for_data(a.run / "data", a.run, a.checkpoint.parent)
+        import room_recon.runtime as rt
+
+        rt.paths = layout
+        import room_recon.hd_geometry.extract_mesh as mod
+
+        mod.paths = layout
+        return mod.extract_mesh(
+            a.checkpoint.stem, checkpoint=a.checkpoint, out_dir=a.out, voxel_size=a.voxel_size
+        )
     if task == "compare-tours":
         require(a.left, a.right)
         a.out.mkdir(exist_ok=True, parents=True)
@@ -236,6 +275,14 @@ def execute(a):
         from room_recon.visualization.render_off_trajectory import compare_models
 
         return compare_models(a.left, a.right, a.out, left_label=a.left_label, right_label=a.right_label)
+    if task == "compare-grid":
+        require(*a.checkpoints)
+        if len(a.checkpoints) != len(a.labels) or len(a.checkpoints) < 2:
+            raise ValueError("Provide at least two checkpoints and an equal number of labels.")
+        a.out.mkdir(exist_ok=True, parents=True)
+        from room_recon.visualization.render_off_trajectory import compare_grid
+
+        return compare_grid(a.checkpoints, a.labels, a.out)
     if task in SNAPSHOT_TASKS:
         b = a.snapshot
         cache = b / "reproduce/data"
