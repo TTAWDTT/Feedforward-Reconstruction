@@ -110,6 +110,8 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(a1.mode, "baseline")
         a2 = p.parse_args(["train", "--run", "r", "--model", "m", "--out", "o", "--mode", "geolock"])
         self.assertEqual(a2.mode, "geolock")
+        a2b = p.parse_args(["train", "--run", "r", "--model", "m", "--out", "o", "--mode", "pro"])
+        self.assertEqual(a2b.mode, "pro")
         a3 = p.parse_args(["build-cuda"])
         self.assertEqual(a3.arch, "auto")
         a4 = p.parse_args(["evaluate-gs-depth", "--run", "r", "--checkpoint", "c.npz", "--out", "o.json"])

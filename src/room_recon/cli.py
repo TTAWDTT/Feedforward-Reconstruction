@@ -112,9 +112,9 @@ def parser():
     output(p)
     p.add_argument(
         "--mode",
-        choices=("baseline", "geolock"),
+        choices=("baseline", "geolock", "pro"),
         default="baseline",
-        help="Training mode: baseline (original 4-round SH-1) or geolock (depth/normal lock, planar-rod reg, SH-2).",
+        help="Training mode: baseline (SH-1), geolock (M2 depth lock + SH-2), or pro (M3 multi-angle + planar-gated SH-2 + annealed polish).",
     )
     p = sub("render-tour", "Render the 40 s silent 1080p tour with CUDA and FFmpeg (NVENC or libx264).")
     path(p, "checkpoint", "Gaussian training checkpoint, e.g. g4_mid.npz.")

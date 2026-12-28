@@ -82,7 +82,7 @@ class Raster(torch.autograd.Function):
         call(library().bins, n, w, h, g, counts, None, None)
         offset = torch.cumsum(counts, 0, dtype=torch.int32)
         m = int(offset[-1]) if n else 0
-        assert 0 <= m < 25000000
+        assert 0 <= m < 120000000
         keys = torch.empty(m, device=g.device, dtype=torch.int64)
         ids = torch.empty(m, device=g.device, dtype=torch.int32)
         if m:
@@ -117,7 +117,7 @@ class RasterAlpha(torch.autograd.Function):
         call(library().bins, n, w, h, g, counts, None, None)
         offset = torch.cumsum(counts, 0, dtype=torch.int32)
         m = int(offset[-1]) if n else 0
-        assert 0 <= m < 25000000
+        assert 0 <= m < 120000000
         keys = torch.empty(m, device=g.device, dtype=torch.int64)
         ids = torch.empty(m, device=g.device, dtype=torch.int32)
         if m:

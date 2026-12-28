@@ -5,6 +5,8 @@ all 44 held-out timestamps. Filters out low-support and far outdoor returns (>7.
 glass-penetrating returns do not pull window Gaussians behind the room envelope.
 """
 
+import sys
+
 import numpy as np
 import torch
 from torch.nn.functional import max_pool2d
@@ -16,7 +18,7 @@ from room_recon.sensor.camera_geometry import Kmat
 from room_recon.sensor.decode_capture import read
 
 
-def build_depth_targets(w=560):
+def build_depth_targets(w=560, edge_clean=False):
     h = w * 3 // 4
     s = np.load(paths.out / "surface.npy")
     # Columns: xyz (0:3), normal (3:6), is_planar (6), support_count (7), d6 (8)
@@ -24,9 +26,10 @@ def build_depth_targets(w=560):
     xyz = T(s[reliable, :3])
     views = read(paths.out / "views.json")
     n_base = len(views)
-    extra_path = paths.out / "newviews.json"
-    if extra_path.is_file():
-        views = views + read(extra_path)
+    for extra_name in ("newviews.json", "proviews.json"):
+        extra_path = paths.out / extra_name
+        if extra_path.is_file():
+            views = views + read(extra_path)
     out_dir = paths.out / "depth_full"
     out_dir.mkdir(exist_ok=True)
     valid_fracs = []
@@ -56,16 +59,30 @@ def build_depth_targets(w=560):
             # Reject background points peeking through foreground silhouettes.
             fg = (zbuf < 80.0) & ((zbuf - near) < (0.045 + 0.008 * near))
             depth_map = torch.where(fg, zbuf, torch.zeros_like(zbuf)).view(h, w)
+            if edge_clean:
+                # Zero out 1-px sharp depth discontinuity boundaries so thin chair legs
+                # and plant silhouettes are never blurred by coarse depth quantization.
+                dm = depth_map.view(1, 1, h, w)
+                valid_m = dm > 0
+                z_max = max_pool2d(dm, 3, stride=1, padding=1)
+                z_min = -max_pool2d(-torch.where(valid_m, dm, torch.full_like(dm, 90.0)), 3, stride=1, padding=1)
+                edge = valid_m & ((z_max - z_min) > 0.14)
+                depth_map = torch.where(edge.view(h, w), torch.zeros_like(depth_map), depth_map)
         if j < n_base:
             m = T(mask(j, w, h))
             depth_map = depth_map * (m > 0).float()
+        elif "bottom_cut" in r and float(r["bottom_cut"]) < 0.999:
+            cut_row = int(float(r["bottom_cut"]) * h)
+            depth_map[cut_row:, :] = 0.0
         valid_fracs.append(float((depth_map > 0).float().mean()))
         np.save(out_dir / f"{j:03d}.npy", depth_map.half().cpu().numpy())
     print(
-        f"depth_full built for {len(views)} views at {w}x{h}, mean coverage {np.mean(valid_fracs):.3f}",
+        f"depth_full built for {len(views)} views at {w}x{h} (edge_clean={edge_clean}), "
+        f"mean coverage {np.mean(valid_fracs):.3f}",
         flush=True,
     )
 
 
 if __name__ == "__main__":
-    build_depth_targets()
+    edge_clean = "--edge-clean" in sys.argv[1:]
+    build_depth_targets(edge_clean=edge_clean)

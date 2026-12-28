@@ -24,13 +24,31 @@ def train(base, model, out, mode="baseline"):
     run("gaussian.cuda_rasterizer")
     run("hd_geometry.prepare_scan_support")
     run("gaussian.augment_training_views")
-    if mode == "geolock":
+    if mode == "pro":
+        run("gaussian.expand_multiview_bank")
+        run("hd_geometry.prepare_depth_targets", "--edge-clean")
+    elif mode == "geolock":
         run("hd_geometry.prepare_depth_targets")
     run("hd_geometry.infer_840px_groups", 840, 22)
     run("hd_geometry.fuse_840px_depth")
     run("hd_geometry.colorize_gaussian_seeds")
 
-    if mode == "geolock":
+    if mode == "pro":
+        run("gaussian.optimize_gaussians", "g1", 2600, 560, "none", 0, "pro")
+        run("hd_geometry.recolor_with_refined_poses", "g1")
+        run("hd_geometry.reject_floating_layers")
+        run("hd_geometry.fit_mls_surface")
+        run("gaussian.split_by_gradient", "g1", "seed2", 160000)
+        run("gaussian.optimize_gaussians", "g2", 4800, 896, "seed2", 2, "pro")
+        run("gaussian.split_by_gradient", "g2", "seed3", 200000)
+        run("gaussian.optimize_gaussians", "g3", 6000, 1120, "seed3", 2, "pro")
+        run("hd_geometry.transfer_gaussian_colors")
+        run("hd_geometry.select_metric_detail")
+        run("hd_geometry.multiscale_consensus")
+        run("gaussian.split_by_gradient", "g3", "seed4", 180000)
+        run("gaussian.optimize_gaussians", "g4", 5600, 1120, "seed4", 2, "pro")
+        tag = _pick_dev_best(out, ("g4_mid", "g4_q3", "g4"))
+    elif mode == "geolock":
         run("gaussian.optimize_gaussians", "g1", 2600, 512, "none", 0, "geolock")
         run("hd_geometry.recolor_with_refined_poses", "g1")
         run("hd_geometry.reject_floating_layers")
@@ -69,4 +87,4 @@ def train(base, model, out, mode="baseline"):
     run("visualization.export_gaussian_viewer", tag, "model", "html")
     from room_recon.visualization.render_tour import movie
 
-    movie(out / f"{tag}.npz", base / "clouds/E_expanded.ply", layout.products / "room-tour.mp4")
+    movie(out / (tag + ".npz"), base / "clouds/E_expanded.ply", layout.products / "room-tour.mp4")

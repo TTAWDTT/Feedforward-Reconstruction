@@ -67,19 +67,23 @@ def photos(v, w, h):
     ims = []
     masks = []
     for j, row in enumerate(v):
-        more = row["key"].startswith("extra/")
-        src = (
-            cv2.imread(str(paths.out / "extras" / (row["key"].split("/")[1] + ".jpg")))
-            if more
-            else img(row["key"])
-        )
+        key = row["key"]
+        if key.startswith("extra/"):
+            src = cv2.imread(str(paths.out / "extras" / (key.split("/")[1] + ".jpg")))
+            m = torch.ones((h, w), dtype=torch.uint8, device="cuda")
+        elif key.startswith("pro/"):
+            src = cv2.imread(str(paths.out / "pro_views" / (key.split("/")[1] + ".jpg")))
+            m = torch.ones((h, w), dtype=torch.uint8, device="cuda")
+            cut = float(row.get("bottom_cut", 1.0))
+            if cut < 0.999:
+                m[int(cut * h) :, :] = 0
+        else:
+            src = img(key)
+            m = torch.from_numpy(mask(j, w, h).astype("u1")).cuda()
+        assert src is not None, f"Missing training photo for view {j}: {key}"
         im = cv2.resize(src, (w, h), interpolation=cv2.INTER_AREA)
         ims.append(torch.from_numpy(im[:, :, ::-1].copy()).cuda())
-        masks.append(
-            torch.ones((h, w), dtype=torch.uint8, device="cuda")
-            if more
-            else torch.from_numpy(mask(j, w, h).astype("u1")).cuda()
-        )
+        masks.append(m)
     return ims, masks
 
 
@@ -131,6 +135,22 @@ def ssim(a, b):
     )
 
 
+def ssim_rgb(a, b, k=7):
+    """Per-channel RGB structural similarity averaged across channels."""
+    x = a.permute(2, 0, 1)
+    y = b.permute(2, 0, 1)
+    pad = k // 2
+    mx = fn.avg_pool2d(x, k, 1, pad, count_include_pad=False)
+    my = fn.avg_pool2d(y, k, 1, pad, count_include_pad=False)
+    vx = (fn.avg_pool2d(x * x, k, 1, pad, count_include_pad=False) - mx * mx).clamp_min(0.0)
+    vy = (fn.avg_pool2d(y * y, k, 1, pad, count_include_pad=False) - my * my).clamp_min(0.0)
+    cxy = fn.avg_pool2d(x * y, k, 1, pad, count_include_pad=False) - mx * my
+    val = ((2 * mx * my + 0.0001) * (2 * cxy + 0.0009)) / (
+        (mx * mx + my * my + 0.0001) * (vx + vy + 0.0009)
+    )
+    return val.mean(0)
+
+
 def _resize_sh(params, sh_degree):
     target_k = SH_BANDS[sh_degree]
     if target_k == 0:
@@ -146,15 +166,24 @@ def _resize_sh(params, sh_degree):
 
 def optimize(tag, N, w, base="none", sh=0, mode="baseline"):
     geolock = mode == "geolock"
+    pro = mode == "pro"
+    use_geo = geolock or pro
+
     v = read(paths.out / "views.json")
-    if tag == "g4":
-        v += read(paths.out / "newviews.json")
+    if pro:
+        if (paths.out / "newviews.json").is_file():
+            v = v + read(paths.out / "newviews.json")
+        if tag != "g1" and (paths.out / "proviews.json").is_file():
+            v = v + read(paths.out / "proviews.json")
+    elif tag == "g4":
+        v = v + read(paths.out / "newviews.json")
+
     n = len(v)
     h = w * 3 // 4
     f = Kmat(w, h, 101)[0, 0]
     meta = {}
     if base == "none":
-        if geolock:
+        if use_geo:
             params, meta = init(with_meta=True)
         else:
             params = init(with_meta=False)
@@ -162,7 +191,7 @@ def optimize(tag, N, w, base="none", sh=0, mode="baseline"):
         poses = T(np.zeros((n, 6)))
     else:
         params, aff, poses = load(base)
-        if geolock:
+        if use_geo:
             meta = load_meta(base)
     if n > len(aff):
         gap = T(np.zeros((n - len(aff), 6)))
@@ -175,16 +204,19 @@ def optimize(tag, N, w, base="none", sh=0, mode="baseline"):
     torch.manual_seed(574)
     dev(params, tag + "_start")
     ims, masks = photos(v, w, h)
-    depths = load_depth_targets(n, w, h) if geolock else None
-    ev_prior = exposure_priors(v) if geolock else None
-    planar_mask = (meta["planar"] > 0.5) if (geolock and "planar" in meta) else None
-    n_ref = meta.get("n_ref") if geolock else None
+    depths = load_depth_targets(n, w, h) if use_geo else None
+    ev_prior = exposure_priors(v) if use_geo else None
+    planar_mask = (meta["planar"] > 0.5) if (use_geo and "planar" in meta) else None
+    n_ref = meta.get("n_ref") if use_geo else None
 
     rates = [0.00032, 0.007, 0.0025, 0.035, 0.007, 0.0025][: len(params)] + [0.004, 0.00022]
     if base != "none":
         rates = [a * 0.58 for a in rates]
     if tag == "g4":
-        rates = [0.00012, 0.0028, 0.001, 0.014, 0.003, 0.00085, 0.0035, 0.00012]
+        if pro:
+            rates = [0.00010, 0.0024, 0.0009, 0.012, 0.0026, 0.00075, 0.0028, 0.00010]
+        else:
+            rates = [0.00012, 0.0028, 0.001, 0.014, 0.003, 0.00085, 0.0035, 0.00012]
     groups = [
         dict(params=[x.contiguous().requires_grad_()], lr=lr) for x, lr in zip(params + [aff, poses], rates)
     ]
@@ -196,12 +228,28 @@ def optimize(tag, N, w, base="none", sh=0, mode="baseline"):
     t = time.time()
     grad = torch.zeros(len(initial), device="cuda")
     cnt = torch.zeros_like(grad)
-    w_depth = 0.18 if tag == "g1" else (0.14 if tag in ("g2", "g3") else 0.10)
+
+    if pro:
+        w_depth_base = 0.16 if tag == "g1" else (0.12 if tag == "g2" else (0.08 if tag == "g3" else 0.06))
+        save_steps = {N // 2: "_mid", (3 * N) // 4: "_q3", N: ""} if tag == "g4" else {N // 2: "_mid", N: ""}
+    else:
+        w_depth_base = 0.18 if tag == "g1" else (0.14 if tag in ("g2", "g3") else 0.10)
+        save_steps = {N // 2: "_mid", N: ""}
 
     for i in range(N):
+        frac = i / max(1, N - 1)
         if i % 100 == 0:
-            for k, g in enumerate(groups):
-                g["lr"] = rates[k] * math.exp(-(2.5 if k == 0 else 1.65) * i / N)
+            if pro and tag == "g4":
+                cos_scale = 0.05 + 0.95 * 0.5 * (1.0 + math.cos(math.pi * frac))
+                for k, g in enumerate(groups):
+                    if k >= len(groups) - 2 and frac >= 0.75:
+                        # Freeze per-view affine and pose in the final 25% so canonical Gaussians settle cleanly.
+                        g["lr"] = 0.0
+                    else:
+                        g["lr"] = rates[k] * cos_scale
+            else:
+                for k, g in enumerate(groups):
+                    g["lr"] = rates[k] * math.exp(-(2.5 if k == 0 else 1.65) * i / N)
         if not buf:
             buf = list(range(n))
             random.shuffle(buf)
@@ -212,7 +260,7 @@ def optimize(tag, N, w, base="none", sh=0, mode="baseline"):
         rot = Rquat(torch.cat([T([1]), p[:3] * 0.5])[None])[0]
         m = torch.cat([cam[:3, :3] @ rot, (cam[:3, 3] + p[3:])[:, None]], 1)
         fx = Kmat(w, h, v[j]["fov"])[0, 0] if "fov" in v[j] else f
-        if geolock:
+        if use_geo:
             out, alpha, ids, q = splat(params, m, w, h, fx, debug=True, return_alpha=True)
         else:
             out, ids, q = splat(params, m, w, h, fx, debug=True)
@@ -221,55 +269,82 @@ def optimize(tag, N, w, base="none", sh=0, mode="baseline"):
         s = aff[j]
         col = out[:, :, :3] * s[:3].exp() + s[3:]
         keep = masks[j]
-        rgb = (col - gt).abs().mean(2)
-        loss = (keep * (0.76 * rgb + 0.24 * (1 - ssim(col, gt)))).mean()
 
-        if geolock:
-            # Exposure gain anchored to physical shutter ratio; penalize RGB tint divergence.
+        if pro:
+            rgb_raw = (col - gt).abs().mean(2)
+            rgb_rob = torch.where(rgb_raw < 0.40, rgb_raw, 0.40 + 0.35 * (rgb_raw - 0.40))
+            loss = (
+                keep
+                * (
+                    0.72 * rgb_rob
+                    + 0.20 * (1.0 - ssim_rgb(col, gt, 7))
+                    + 0.08 * (1.0 - ssim_rgb(col, gt, 15))
+                )
+            ).mean()
+        else:
+            rgb = (col - gt).abs().mean(2)
+            loss = (keep * (0.76 * rgb + 0.24 * (1 - ssim(col, gt)))).mean()
+
+        if use_geo:
             lum = s[:3].mean()
             tint = (s[:3] - lum).square().mean()
             loss = (
                 loss
                 + 0.006 * (lum - ev_prior[j]).square()
-                + 0.045 * tint
+                + (0.050 if pro else 0.045) * tint
                 + 0.20 * s[3:].square().sum()
                 + 0.5 * p[:3].square().sum()
                 + 0.07 * p[3:].square().sum()
             )
+            if pro:
+                # Zero-mean exposure anchor prevents global brightness drift when rendering test views (aff=0).
+                loss = loss + 0.08 * aff.mean(0).square().sum()
+
             # Differentiable LiDAR depth locking with glass-penetration outlier guard.
+            w_depth = (
+                0.018 + (w_depth_base - 0.018) * 0.5 * (1.0 + math.cos(math.pi * frac))
+                if (pro and tag == "g4")
+                else w_depth_base
+            )
             z_gt = depths[j]
-            if z_gt is not None:
+            if z_gt is not None and w_depth > 0:
                 z_hat = out[:, :, 3] / alpha.clamp_min(0.75)
                 valid_z = (keep > 0) & (z_gt > 0.35) & (z_gt < 7.8) & (alpha > 0.75)
                 if i >= 200:
                     with torch.no_grad():
                         diff_z = z_gt - z_hat
                         # Ignore LiDAR rays penetrating glass to distant outdoor surfaces or edge jumps.
-                        valid_z = valid_z & (diff_z < 0.45) & (diff_z.abs() < 0.85)
+                        max_front = 0.38 if pro else 0.45
+                        max_abs = 0.80 if pro else 0.85
+                        valid_z = valid_z & (diff_z < max_front) & (diff_z.abs() < max_abs)
                 if valid_z.any():
                     loss = loss + w_depth * fn.smooth_l1_loss(z_hat[valid_z], z_gt[valid_z], beta=0.06)
 
             # Structural regularization: flatten planar surfels along axis 2, align normals, stop rod blooming.
             if planar_mask is not None and len(ids):
+                w_reg = (1.0 - 0.75 * frac) if (pro and tag == "g4") else 1.0
                 sc = params[1][ids].exp()
                 pl = planar_mask[ids]
                 if pl.any():
-                    # Push planar local axis 2 thin (2DGS-like discs, aspect <= 0.12) and parallel to n_ref.
                     inplane_min = torch.minimum(sc[pl, 0], sc[pl, 1]).clamp_min(1e-4)
                     flat_ratio = sc[pl, 2] / inplane_min
-                    loss = loss + 0.08 * (flat_ratio - 0.12).clamp_min(0.0).square().mean()
+                    target_flat = 0.22 if pro else 0.12
+                    w_flat = (0.04 if pro else 0.08) * w_reg
+                    loss = loss + w_flat * (flat_ratio - target_flat).clamp_min(0.0).square().mean()
                     if n_ref is not None:
                         axis_n = Rquat(params[2][ids[pl]])[:, :, 2]
                         cos_sim = (axis_n * n_ref[ids[pl]]).sum(-1).abs().clamp(0.0, 1.0)
-                        loss = loss + 0.04 * (1.0 - cos_sim).mean()
+                        w_norm = (0.03 if pro else 0.04) * w_reg
+                        loss = loss + w_norm * (1.0 - cos_sim).mean()
                 rods = ~pl
                 if rods.any():
-                    # Keep chair legs / frames narrow rather than blooming into fuzzy blobs.
                     sc_rods = sc[rods].sort(dim=-1).values
-                    loss = loss + 0.25 * (sc_rods[:, 1] - 0.018).clamp_min(0.0).square().mean()
-                # Mild opacity polarization to clean wispy mid-air floaters.
-                op_g = params[3][ids].sigmoid()
-                loss = loss + 0.002 * (op_g * (1.0 - op_g)).mean()
+                    rod_cap = 0.020 if pro else 0.018
+                    w_rod = (0.18 if pro else 0.25) * w_reg
+                    loss = loss + w_rod * (sc_rods[:, 1] - rod_cap).clamp_min(0.0).square().mean()
+                if geolock:
+                    op_g = params[3][ids].sigmoid()
+                    loss = loss + 0.002 * (op_g * (1.0 - op_g)).mean()
         else:
             loss = (
                 loss
@@ -279,26 +354,47 @@ def optimize(tag, N, w, base="none", sh=0, mode="baseline"):
                 + 0.07 * p[3:].square().sum()
             )
 
-        loss = loss + 0.45 * ((params[0] - initial).square()).mean()
+        anchor_w = 0.35 if (pro and tag == "g4") else 0.45
+        loss = loss + anchor_w * ((params[0] - initial).square()).mean()
         if len(params) > 5:
-            loss = loss + 0.015 * params[5][:, :, :3].square().mean()
-            if params[5].shape[-1] > 3:
-                loss = loss + 0.035 * params[5][:, :, 3:].square().mean()
+            if pro and planar_mask is not None:
+                # Planar diffuse walls get stronger SH-1 damping; non-planar objects keep full SH-2.
+                sh_pl = params[5][planar_mask, :, :3]
+                sh_np = params[5][~planar_mask]
+                if len(sh_pl):
+                    loss = loss + 0.030 * sh_pl.square().mean()
+                if len(sh_np):
+                    loss = loss + 0.015 * sh_np[:, :, :3].square().mean()
+                    if sh_np.shape[-1] > 3:
+                        loss = loss + 0.035 * sh_np[:, :, 3:].square().mean()
+            else:
+                loss = loss + 0.015 * params[5][:, :, :3].square().mean()
+                if params[5].shape[-1] > 3:
+                    loss = loss + 0.035 * params[5][:, :, 3:].square().mean()
+
         loss.backward()
         with torch.no_grad():
             g = q.grad[:, :2].norm(dim=1)
             grad[ids] += g
             cnt[ids] += g > 0
             opt.step()
-            params[1].clamp_(-6.9, -2.38)
+            params[1].clamp_(-6.9, -2.55 if pro else -2.38)
             params[3].clamp_(-7, 5)
             params[4].clamp_(-0.12, 1.16)
             poses[:, :3].clamp_(-0.042, 0.042)
             poses[:, 3:].clamp_(-0.065, 0.065)
             if len(params) > 5:
-                params[5][:, :, :3].clamp_(-0.35, 0.35)
-                if params[5].shape[-1] > 3:
-                    params[5][:, :, 3:].clamp_(-0.22, 0.22)
+                if pro and planar_mask is not None:
+                    pl3 = planar_mask[:, None, None]
+                    if params[5].shape[-1] > 3:
+                        params[5][:, :, 3:].clamp_(-0.16, 0.16)
+                        params[5][:, :, 3:].masked_fill_(pl3, 0.0)
+                    lim1 = torch.where(pl3, 0.18, 0.32)
+                    params[5][:, :, :3].clamp_(-lim1, lim1)
+                else:
+                    params[5][:, :, :3].clamp_(-0.35, 0.35)
+                    if params[5].shape[-1] > 3:
+                        params[5][:, :, 3:].clamp_(-0.22, 0.22)
             if i % 40 == 0:
                 metrics.append(float(loss))
             if i % 200 == 0 or i + 1 == N:
@@ -313,9 +409,10 @@ def optimize(tag, N, w, base="none", sh=0, mode="baseline"):
                     flush=True,
                 )
                 assert np.isfinite(metrics[-1])
-            if i + 1 == N // 2 or i + 1 == N:
-                suffix = tag + ("_mid" if i + 1 < N else "")
-                archive(suffix, params, aff, poses, meta=meta if geolock else None)
+            step_1 = i + 1
+            if step_1 in save_steps:
+                suffix = tag + save_steps[step_1]
+                archive(suffix, params, aff, poses, meta=meta if use_geo else None)
                 dev(params, suffix)
     np.save(paths.out / (tag + "_grad.npy"), torch.stack([grad, cnt], 1).cpu().numpy())
     save(paths.out / (tag + "_loss.json"), metrics)
