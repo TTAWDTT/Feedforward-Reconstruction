@@ -119,6 +119,12 @@ def parser():
         default="baseline",
         help="Training mode: baseline (SH-1), geolock (M2), pro (M3), or hdr (M4 physical-shutter HDR + mesh).",
     )
+    p.add_argument(
+        "--prep-from",
+        type=Path,
+        default=None,
+        help="Optional prior training directory (e.g. hd_pro) to reuse precomputed seeds, views, and depth_full.",
+    )
     p = sub("render-tour", "Render the 40 s silent 1080p tour with CUDA and FFmpeg (NVENC or libx264).")
     path(p, "checkpoint", "Gaussian training checkpoint, e.g. g4_mid.npz.")
     path(p, "cloud", "E_expanded.ply for the opening wipe.")
@@ -342,7 +348,7 @@ def execute(a):
     if task == "train":
         from room_recon.gaussian.pipeline import train
 
-        return train(a.run, a.model, a.out, mode=a.mode)
+        return train(a.run, a.model, a.out, mode=a.mode, prep_from=a.prep_from)
     layout = Paths.for_data(
         cache, b, getattr(a, "out", Path.cwd()), model=getattr(a, "model", Path("weights"))
     )
