@@ -9,9 +9,9 @@ import cv2
 import numpy as np
 import torch
 
+from room_recon.gaussian import hdr_model
 from room_recon.gaussian.checkpoints import load, load_meta
 from room_recon.gaussian.cuda_rasterizer import T, splat
-from room_recon.gaussian.hdr_model import apply_physical_exposure, init_hdr_params
 from room_recon.runtime import paths
 from room_recon.visualization.camera_paths import camera, image, shots, unit
 from room_recon.visualization.render_tour import FPS, H, L, W, _video_encoder_args, pose, sequence
@@ -28,15 +28,21 @@ OFF_TRAJ_SHOTS = [
 ]
 
 
+def _load_hdr(ckpt):
+    meta = load_meta(ckpt)
+    if "hdr_log_gamma" in meta:
+        return hdr_model.init_hdr_params(float(meta["hdr_t_ref"].item()), meta=meta)
+    return None
+
+
 @torch.no_grad()
 def _render_rgb_depth(params, shot, w=960, h=540, blur=0.32, hdr=None, ev_shift=0.0):
     _, a, b, fov = shot
     m = camera(a, b)
     fx = w * 0.5 / np.tan(np.radians(fov / 2))
-    out, alpha, _, _ = splat(params, m, w, h, fx, blur=blur, return_alpha=True)
-    col = out[:, :, :3]
-    if hdr is not None and abs(ev_shift) > 1e-6:
-        col = apply_physical_exposure(col, float(hdr["hdr_t_ref"].item()), 0, hdr, residual=None, ev_shift=ev_shift)
+    lin = hdr_model.is_linear_hdr(hdr)
+    out, alpha, _, _ = splat(params, m, w, h, fx, blur=blur, return_alpha=True, linear_radiance=lin)
+    col = hdr_model.render_display_rgb(out[:, :, :3], hdr=hdr, ev_shift=ev_shift)
     rgb = torch.clamp(col * 255 + 0.5, 0, 255).byte().cpu().numpy()[:, :, ::-1].copy()
     a_np = alpha.cpu().numpy()
     z = np.where(a_np > 0.05, out[:, :, 3].cpu().numpy() / np.maximum(a_np, 1e-3), 0.0)
@@ -46,14 +52,16 @@ def _render_rgb_depth(params, shot, w=960, h=540, blur=0.32, hdr=None, ev_shift=
     return rgb, dvis, float(a_np.mean())
 
 
-def render_sheet(tag, *, checkpoint=None, out_dir=None):
-    params = load(checkpoint or tag)[0]
+def render_sheet(tag, *, checkpoint=None, out_dir=None, ev_shift=0.0):
+    ckpt = checkpoint or tag
+    params = load(ckpt)[0]
+    hdr = _load_hdr(ckpt)
     dest = Path(out_dir) if out_dir else (paths.out / f"off_traj_{tag}")
     dest.mkdir(parents=True, exist_ok=True)
     rgb_tiles = []
     dep_tiles = []
     for name, a, b, fov in OFF_TRAJ_SHOTS:
-        rgb, dvis, cov = _render_rgb_depth(params, (name, a, b, fov))
+        rgb, dvis, cov = _render_rgb_depth(params, (name, a, b, fov), hdr=hdr, ev_shift=ev_shift)
         cv2.imwrite(str(dest / f"{name}_rgb.jpg"), rgb, [cv2.IMWRITE_JPEG_QUALITY, 96])
         cv2.imwrite(str(dest / f"{name}_depth.jpg"), dvis, [cv2.IMWRITE_JPEG_QUALITY, 95])
         t_rgb = cv2.resize(rgb, (480, 270), interpolation=cv2.INTER_AREA)
@@ -70,23 +78,29 @@ def render_sheet(tag, *, checkpoint=None, out_dir=None):
 
 
 def compare_models(
-    left_ckpt, right_ckpt, out_dir, *, left_label="Baseline", right_label="GeoLock", ss=1, blur=0.32, right_ev=0.0
+    left_ckpt,
+    right_ckpt,
+    out_dir,
+    *,
+    left_label="Baseline",
+    right_label="GeoLock",
+    ss=1,
+    blur=0.32,
+    left_ev=0.0,
+    right_ev=0.0,
 ):
     """Generate side-by-side off-trajectory comparison grids and a split-screen 1080p tour MP4."""
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     p_left = load(Path(left_ckpt))[0]
     p_right = load(Path(right_ckpt))[0]
-    r_hdr = None
-    if abs(right_ev) > 1e-6:
-        meta = load_meta(Path(right_ckpt))
-        if "hdr_log_gamma" in meta:
-            r_hdr = init_hdr_params(float(meta["hdr_t_ref"].item()), meta=meta)
+    l_hdr = _load_hdr(Path(left_ckpt))
+    r_hdr = _load_hdr(Path(right_ckpt))
 
     rows = []
     for shot in OFF_TRAJ_SHOTS:
         name = shot[0]
-        l_rgb, l_dep, _ = _render_rgb_depth(p_left, shot, 640, 360, blur=blur)
+        l_rgb, l_dep, _ = _render_rgb_depth(p_left, shot, 640, 360, blur=blur, hdr=l_hdr, ev_shift=left_ev)
         r_rgb, r_dep, _ = _render_rgb_depth(p_right, shot, 640, 360, blur=blur, hdr=r_hdr, ev_shift=right_ev)
         for im, lbl in [
             (l_rgb, f"{left_label} | {name}"),
@@ -140,7 +154,7 @@ def compare_models(
                 for k in range(L):
                     t = k / (L - 1)
                     s = pose(j, t)
-                    left_im = image(p_left, s, W, H, ss=ss, blur=blur)
+                    left_im = image(p_left, s, W, H, ss=ss, blur=blur, hdr=l_hdr, ev_shift=left_ev)
                     right_im = image(p_right, s, W, H, ss=ss, blur=blur, hdr=r_hdr, ev_shift=right_ev)
                     # Smooth oscillating vertical divider between 30% and 70% width.
                     frac = 0.5 + 0.2 * math.sin(2.0 * math.pi * t)
@@ -160,12 +174,17 @@ def compare_models(
     print("Wrote split comparison video:", mp4, flush=True)
 
 
-def compare_grid(checkpoints, labels, out_dir):
+def compare_grid(checkpoints, labels, out_dir, *, ev_shift=0.0):
     """Render an N-column side-by-side RGB and Turbo-depth ablation grid across all 6 off-trajectory shots."""
     assert len(checkpoints) == len(labels) and len(checkpoints) >= 2
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    loaded = [load(Path(c))[0] for c in checkpoints]
+    loaded = [(load(Path(c))[0], _load_hdr(Path(c))) for c in checkpoints]
+    if isinstance(ev_shift, (list, tuple)):
+        assert len(ev_shift) == len(checkpoints)
+        ev_shifts = [float(v) for v in ev_shift]
+    else:
+        ev_shifts = [float(ev_shift)] * len(checkpoints)
     tile_w, tile_h = 480, 270
     rgb_rows = []
     dep_rows = []
@@ -173,8 +192,8 @@ def compare_grid(checkpoints, labels, out_dir):
         name = shot[0]
         r_tiles = []
         d_tiles = []
-        for params, lbl in zip(loaded, labels):
-            rgb, dep, cov = _render_rgb_depth(params, shot, tile_w, tile_h)
+        for (params, hdr), lbl, ev in zip(loaded, labels, ev_shifts):
+            rgb, dep, cov = _render_rgb_depth(params, shot, tile_w, tile_h, hdr=hdr, ev_shift=ev)
             tag_rgb = f"{lbl} | {name} (cov={cov:.2f})"
             tag_dep = f"{lbl} depth | {name}"
             cv2.putText(rgb, tag_rgb, (8, 22), 0, 0.48, (0, 0, 0), 3, cv2.LINE_AA)

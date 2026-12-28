@@ -4,8 +4,8 @@ import time
 
 import numpy as np
 
+from room_recon.gaussian import hdr_model
 from room_recon.gaussian.checkpoints import load, load_meta
-from room_recon.gaussian.hdr_model import init_hdr_params
 from room_recon.visualization.camera_paths import camera, image, shots, unit
 from room_recon.visualization.point_cloud_renderer import loadply
 from room_recon.visualization.point_cloud_renderer import splat as drawpoints
@@ -68,11 +68,12 @@ def _video_encoder_args():
 def movie(checkpoint, cloud, output, ss=1, blur=0.32, ev_shift=0.0):
     output.parent.mkdir(exist_ok=True, parents=True)
     params = load(checkpoint)[0]
-    hdr = None
-    if abs(ev_shift) > 1e-6:
-        meta = load_meta(checkpoint)
-        if "hdr_log_gamma" in meta:
-            hdr = init_hdr_params(float(meta["hdr_t_ref"].item()), meta=meta)
+    meta = load_meta(checkpoint)
+    hdr = (
+        hdr_model.init_hdr_params(float(meta["hdr_t_ref"].item()), meta=meta)
+        if "hdr_log_gamma" in meta
+        else None
+    )
     x, c = loadply(cloud)
     cmd = [
         "ffmpeg",

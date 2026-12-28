@@ -30,6 +30,7 @@ def load_meta(name):
             "hdr_lens_gain",
             "hdr_lens_bias",
             "hdr_t_ref",
+            "hdr_space",
         ):
             if key in c.files:
                 out[key] = T(c[key])

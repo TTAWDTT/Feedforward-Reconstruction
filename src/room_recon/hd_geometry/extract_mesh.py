@@ -8,6 +8,7 @@ evaluates metric accuracy against the 184,894 held-out 3D LiDAR points, and rend
 vs textured 4-view preview sheet using a headless Numba z-buffer rasterizer.
 """
 
+import inspect
 import sys
 import time
 from pathlib import Path
@@ -24,7 +25,8 @@ from torch.nn.functional import max_pool2d
 
 from room_recon.evaluation.heldout_coverage import stats
 from room_recon.evaluation.measure_dimensions import measure
-from room_recon.gaussian.checkpoints import load
+from room_recon.gaussian import hdr_model
+from room_recon.gaussian.checkpoints import load, load_meta
 from room_recon.gaussian.cuda_rasterizer import T, splat
 from room_recon.runtime import paths
 from room_recon.sensor.camera_geometry import Kmat
@@ -32,6 +34,35 @@ from room_recon.sensor.decode_capture import read, save
 from room_recon.visualization.camera_paths import camera, shots
 
 set_num_threads(min(8, get_num_threads()))
+
+
+def _is_linear_hdr(meta_or_hdr):
+    fn = getattr(hdr_model, "is_linear_hdr", None)
+    if fn is not None:
+        return bool(fn(meta_or_hdr))
+    if not meta_or_hdr:
+        return False
+    val = meta_or_hdr.get("hdr_linear_space", meta_or_hdr.get("linear_hdr", 0))
+    return bool(val.item()) if hasattr(val, "item") else bool(val)
+
+
+def _render_display_rgb(raw_rgb, hdr=None, shutter_s=None, lens_idx=0, ev_shift=0.0):
+    fn = getattr(hdr_model, "render_display_rgb", None)
+    if fn is not None:
+        return fn(raw_rgb, hdr=hdr, shutter_s=shutter_s, lens_idx=lens_idx, ev_shift=ev_shift)
+    if hdr is not None and (shutter_s is not None or abs(float(ev_shift)) > 1e-6):
+        t_ref = float(hdr["hdr_t_ref"].item())
+        sh = t_ref if shutter_s is None else float(shutter_s)
+        return hdr_model.apply_physical_exposure(raw_rgb, sh, lens_idx, hdr, residual=None, ev_shift=ev_shift)
+    return raw_rgb
+
+
+def _splat_rgba(params, cam, w, h, fx, blur=0.25, linear_radiance=False, _has_linear=None):
+    if _has_linear is None:
+        _has_linear = "linear_radiance" in inspect.signature(splat).parameters
+    if linear_radiance or _has_linear:
+        return splat(params, cam, w, h, fx, blur=blur, return_alpha=True, linear_radiance=linear_radiance)
+    return splat(params, cam, w, h, fx, blur=blur, return_alpha=True)
 
 
 @njit(parallel=True)
@@ -290,17 +321,48 @@ def _write_mesh_obj(path, verts, faces, normals, colors):
             f.write(f"f {tri[0]}//{tri[0]} {tri[1]}//{tri[1]} {tri[2]}//{tri[2]}\n")
 
 
+def _resolve_checkpoint(tag, checkpoint=None):
+    if checkpoint is None:
+        return tag
+    if isinstance(checkpoint, Path):
+        return checkpoint
+    p = Path(checkpoint)
+    if p.suffix.lower() == ".npz" or p.is_file():
+        return p
+    return str(checkpoint)
+
+
 @torch.no_grad()
-def extract_mesh(tag, *, checkpoint=None, out_dir=None, voxel_size=0.015, max_views=220):
+def extract_mesh(
+    tag,
+    *,
+    checkpoint=None,
+    out_dir=None,
+    voxel_size=0.015,
+    max_views=220,
+    ev_shift=0.0,
+    bake_uv=False,
+    uv_tris=250000,
+    uv_tex_size=4096,
+):
     t0 = time.time()
-    params = load(checkpoint or tag)[0]
+    ckpt_ref = _resolve_checkpoint(tag, checkpoint)
+    params = load(ckpt_ref)[0]
+    meta = load_meta(ckpt_ref)
+    hdr = hdr_model.init_hdr_params(float(meta["hdr_t_ref"].item()), meta=meta) if "hdr_log_gamma" in meta else None
+    lin = _is_linear_hdr(meta) or (_is_linear_hdr(hdr) if hdr is not None else False)
+    has_linear = "linear_radiance" in inspect.signature(splat).parameters
+
     dest = Path(out_dir) if out_dir else paths.products
     dest.mkdir(parents=True, exist_ok=True)
 
     # Load strictly holdout-disjoint training views.
-    views = read(paths.out / "views.json")
+    views_root = paths.out
+    if not (views_root / "views.json").is_file() and isinstance(ckpt_ref, Path):
+        views_root = ckpt_ref.parent
+    views = read(views_root / "views.json")
     for extra_name in ("newviews.json", "proviews.json"):
-        p = paths.out / extra_name
+        p = views_root / extra_name
         if p.is_file():
             views = views + read(p)
     if len(views) > max_views:
@@ -321,7 +383,9 @@ def extract_mesh(tag, *, checkpoint=None, out_dir=None, voxel_size=0.015, max_vi
         fov = float(r.get("fov", 101.0))
         fx = float(Kmat(w, h, fov)[0, 0])
         fx_arr[j] = fx
-        out, alpha, _, _ = splat(params, T(cam_np), w, h, fx, blur=0.25, return_alpha=True)
+        out, alpha, _, _ = _splat_rgba(
+            params, T(cam_np), w, h, fx, blur=0.25, linear_radiance=lin, _has_linear=has_linear
+        )
         z = torch.where(alpha > 0.78, out[:, :, 3] / alpha.clamp_min(1e-3), torch.zeros_like(alpha))
         z = torch.where((z > 0.35) & (z < 7.8), z, torch.zeros_like(z))
         # Mask sharp 3x3 depth silhouette edges to prevent stretched flying triangles.
@@ -334,26 +398,39 @@ def extract_mesh(tag, *, checkpoint=None, out_dir=None, voxel_size=0.015, max_vi
         wt = torch.where(clean, (alpha * alpha) / (1.0 + 0.35 * z_clean), torch.zeros_like(z))
         depths[j] = z_clean.cpu().numpy()
         weights[j] = wt.cpu().numpy()
-        rgbs[j] = torch.clamp(out[:, :, :3] * 255 + 0.5, 0, 255).byte().cpu().numpy()
+        disp = _render_display_rgb(out[:, :, :3], hdr=hdr, ev_shift=ev_shift)
+        rgbs[j] = torch.clamp(disp * 255 + 0.5, 0, 255).byte().cpu().numpy()
 
     xyz_np = params[0].detach().cpu().numpy()
-    lo = np.percentile(xyz_np, 0.5, axis=0) - 0.12
-    hi = np.percentile(xyz_np, 99.5, axis=0) + 0.12
-    # Keep tight interior room envelope so outdoor background points don't bloat the voxel grid.
-    lo = np.maximum(lo, np.array([-0.25, -0.25, -0.20], dtype=np.float32))
-    hi = np.minimum(hi, np.array([4.05, 8.95, 3.60], dtype=np.float32))
-    dims = np.ceil((hi - lo) / voxel_size).astype(np.int32)
-    print(f"Integrating TSDF mesh from {len(views)} 3DGS views on grid {dims.tolist()} ({voxel_size*100:.1f} cm)", flush=True)
+    lo = np.percentile(xyz_np, 0.5, axis=0).astype(np.float32) - 0.12
+    hi = np.percentile(xyz_np, 99.5, axis=0).astype(np.float32) + 0.12
+    # Apply tight interior room envelope for conference-room coordinates without clipping arbitrary sequences.
+    if hi[2] < 4.5 and -1.5 < lo[0] < 3.5 and lo[1] < 8.0:
+        lo = np.maximum(lo, np.percentile(xyz_np, 0.2, axis=0).astype(np.float32) - 0.15)
+        lo = np.maximum(lo, np.array([-0.35, -0.35, -0.25], dtype=np.float32))
+        hi = np.minimum(hi, np.array([4.05, 8.95, 3.60], dtype=np.float32))
+    else:
+        lo = np.percentile(xyz_np, 1.0, axis=0).astype(np.float32) - 0.15
+        hi = np.percentile(xyz_np, 99.0, axis=0).astype(np.float32) + 0.15
+    span = np.maximum(hi - lo, float(voxel_size) * 4.0)
+    eff_voxel = float(max(float(voxel_size), float(span.max()) / 650.0))
+    dims = np.clip(np.ceil(span / eff_voxel).astype(np.int32), 4, 650)
+    print(
+        f"Integrating TSDF mesh from {len(views)} 3DGS views on grid {dims.tolist()} ({eff_voxel*100:.2f} cm)",
+        flush=True,
+    )
 
-    trunc = float(voxel_size * 4.0)
-    tsdf, wvol = _integrate_tsdf(dims, lo.astype(np.float32), float(voxel_size), depths, weights, poses, fx_arr, cx, cy, trunc)
+    trunc = float(eff_voxel * 4.0)
+    tsdf, wvol = _integrate_tsdf(dims, lo.astype(np.float32), eff_voxel, depths, weights, poses, fx_arr, cx, cy, trunc)
     min_w = 0.45
     tsdf, wvol = _fill_pinholes(tsdf, wvol, min_w)
     valid_mask = wvol >= min_w
 
     from skimage.measure import marching_cubes
 
-    verts, faces, normals, _ = marching_cubes(tsdf, level=0.0, spacing=(voxel_size, voxel_size, voxel_size), mask=valid_mask)
+    verts, faces, normals, _ = marching_cubes(
+        tsdf, level=0.0, spacing=(eff_voxel, eff_voxel, eff_voxel), mask=valid_mask
+    )
     verts = (verts + lo).astype(np.float32)
     # Flip normals to point inward/toward free space (+tsdf side).
     normals = (-normals / np.maximum(1e-8, np.linalg.norm(normals, axis=1, keepdims=True))).astype(np.float32)
@@ -382,18 +459,20 @@ def extract_mesh(tag, *, checkpoint=None, out_dir=None, voxel_size=0.015, max_vi
 
     # Quantitatively evaluate mesh vertices against the 184,894 held-out 3D LiDAR points.
     try:
-        dims = measure(verts)
+        mesh_dims = measure(verts)
     except AssertionError:
-        span = (verts.max(0) - verts.min(0)).tolist()
-        dims = dict(bbox_m=[round(float(v), 4) for v in span])
+        span_v = (verts.max(0) - verts.min(0)).tolist()
+        mesh_dims = dict(bbox_m=[round(float(v), 4) for v in span_v])
     metrics = dict(
         tag=str(tag),
-        voxel_size_m=float(voxel_size),
+        voxel_size_m=float(eff_voxel),
         views_fused=int(len(views)),
         vertices=int(len(verts)),
         triangles=int(len(faces)),
+        ev_shift=float(ev_shift),
+        linear_hdr=bool(lin),
         elapsed_s=round(time.time() - t0, 1),
-        dims=dims,
+        dims=mesh_dims,
     )
     ref_path = paths.holdout / "test.npz"
     if ref_path.is_file():
@@ -404,8 +483,25 @@ def extract_mesh(tag, *, checkpoint=None, out_dir=None, voxel_size=0.015, max_vi
     print(f"Extracted mesh: {len(verts):,} verts, {len(faces):,} tris in {metrics['elapsed_s']}s -> {ply_path}", flush=True)
     if "heldout_lidar_3d" in metrics:
         print("Mesh held-out 3D LiDAR accuracy:", metrics["heldout_lidar_3d"], flush=True)
+
+    if bake_uv:
+        from room_recon.hd_geometry.bake_uv_mesh import bake_uv_mesh
+
+        uv_metrics = bake_uv_mesh(
+            ply_path,
+            ckpt_ref,
+            dest,
+            target_tris=uv_tris,
+            tex_size=uv_tex_size,
+            ev_shift=ev_shift,
+            views_dir=views_root,
+        )
+        metrics["uv_mesh"] = uv_metrics
+        save(dest / "mesh_metrics.json", metrics)
+
     return metrics
 
 
 if __name__ == "__main__":
-    extract_mesh(sys.argv[1])
+    _bake = "--bake-uv" in sys.argv[2:]
+    extract_mesh(sys.argv[1], bake_uv=_bake)

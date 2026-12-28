@@ -34,7 +34,11 @@ GPU_TASKS = {
     "evaluate-checkpoint",
     "evaluate-gs-depth",
     "evaluate-hdr",
+    "evaluate-lpips",
     "extract-mesh",
+    "bake-uv-mesh",
+    "benchmark-104938",
+    "closed-loop-ab",
     "compare-tours",
     "compare-grid",
     "check-cuda",
@@ -115,9 +119,20 @@ def parser():
     output(p)
     p.add_argument(
         "--mode",
-        choices=("baseline", "geolock", "pro", "hdr", "sharp"),
+        choices=(
+            "baseline",
+            "geolock",
+            "pro",
+            "hdr",
+            "sharp",
+            "ablate_depth",
+            "ablate_sh2_gated",
+            "ablate_hdr_only",
+            "linear_hdr",
+            "ultra",
+        ),
         default="baseline",
-        help="Training mode: baseline (SH-1), geolock (M2), pro (M3), hdr (M4), or sharp (M4.5 high-sharpness HDR + mesh).",
+        help="Training mode: baseline, geolock, pro, hdr, sharp, single-factor ablations (ablate_*), linear_hdr, or ultra (1600px AbsGS).",
     )
     p.add_argument(
         "--prep-from",
@@ -146,10 +161,37 @@ def parser():
     path(p, "run", "Completed --showcase run containing data/holdout and clouds/E_expanded.ply.")
     path(p, "checkpoint", "HDR Gaussian checkpoint .npz containing learned physical CRF metadata.")
     path(p, "out", "Output JSON file for dual HDR evaluation metrics.")
-    p = sub("extract-mesh", "Extract a watertight textured triangle mesh (PLY + OBJ) from a trained 3DGS checkpoint (CUDA).")
+    p = sub("evaluate-lpips", "Evaluate full RGB, LPIPS, sharpness, LiDAR depth, and off-trajectory depth consistency (CUDA).")
+    path(p, "run", "Completed --showcase run containing data/holdout and clouds/E_expanded.ply.")
+    path(p, "checkpoint", "Gaussian checkpoint .npz to evaluate.")
+    path(p, "out", "Output JSON file for full perceptual and geometry metrics.")
+    p.add_argument("--seq-id", type=int, default=105440, help="Capture sequence ID (default 105440).")
+    p = sub("extract-mesh", "Extract a watertight textured triangle mesh (PLY + OBJ, optional UV-4K bake) from a 3DGS checkpoint (CUDA).")
     path(p, "run", "Completed --showcase run containing data/holdout.")
     path(p, "checkpoint", "Gaussian checkpoint .npz inside a training directory with views.json.")
     p.add_argument("--voxel-size", type=float, default=0.015, help="TSDF voxel size in meters (default 0.015).")
+    p.add_argument("--ev", type=float, default=0.0, help="Physical HDR EV exposure shift for texture baking.")
+    p.add_argument("--bake-uv", action="store_true", help="Also decimate, UV-unwrap, and bake a 4K texture atlas.")
+    p.add_argument("--uv-tris", type=int, default=250000, help="Target triangle count for UV mesh decimation.")
+    p.add_argument("--uv-tex-size", type=int, default=4096, help="UV atlas resolution in pixels (default 4096).")
+    output(p)
+    p = sub("bake-uv-mesh", "Decimate an extracted watertight mesh, UV-unwrap, and bake a 4K texture atlas from 3DGS (CUDA).")
+    path(p, "mesh", "Extracted watertight Room_Mesh.ply.")
+    path(p, "checkpoint", "Gaussian checkpoint .npz.")
+    p.add_argument("--views-dir", type=Path, default=None, help="Directory with views.json (defaults to checkpoint parent).")
+    p.add_argument("--target-tris", type=int, default=250000, help="Target decimated triangle count.")
+    p.add_argument("--tex-size", type=int, default=4096, help="UV texture atlas size in pixels.")
+    p.add_argument("--ev", type=float, default=0.25, help="Physical HDR EV shift when rendering baking views.")
+    output(p)
+    p = sub("benchmark-104938", "Run the zero-leakage multi-sequence generalization benchmark on sequence 104938 (CUDA).")
+    path(p, "run", "Completed --showcase run containing data/104938 and data/calib.")
+    p.add_argument("--seq-id", type=int, default=104938, help="Target sequence ID (default 104938).")
+    p.add_argument("--steps-scale", type=float, default=1.0, help="Optional multiplier for training steps.")
+    output(p)
+    p = sub("closed-loop-ab", "Run the closed-loop MapAnything A vs B -> 3DGS initialization benchmark (CUDA).")
+    path(p, "run", "Completed --showcase run containing clouds/A_visual.ply, clouds/B_sparse.ply, and data/holdout.")
+    path(p, "prep-from", "Prior training directory containing seed.npz and views.json.")
+    p.add_argument("--steps-scale", type=float, default=1.0, help="Optional multiplier for training steps.")
     output(p)
     p = sub("compare-tours", "Render side-by-side off-trajectory images and a split-screen comparison tour (CUDA).")
     path(p, "left", "Left Gaussian checkpoint .npz (e.g. baseline).")
@@ -158,11 +200,13 @@ def parser():
     p.add_argument("--right-label", default="GeoLock")
     p.add_argument("--ss", type=int, default=1, help="Supersampling factor (e.g. 2 for 4K-to-1080p AA).")
     p.add_argument("--blur", type=float, default=0.32, help="2D Gaussian low-pass filter variance.")
+    p.add_argument("--left-ev", type=float, default=0.0, help="Physical HDR EV exposure shift for the left checkpoint.")
     p.add_argument("--right-ev", type=float, default=0.0, help="Physical HDR EV exposure shift for the right checkpoint.")
     output(p)
     p = sub("compare-grid", "Render an N-column off-trajectory RGB and depth ablation grid across multiple checkpoints (CUDA).")
     p.add_argument("--checkpoints", nargs="+", type=Path, required=True, help="Two or more checkpoint .npz paths.")
     p.add_argument("--labels", nargs="+", required=True, help="Matching labels for each checkpoint.")
+    p.add_argument("--ev-shift", type=float, default=0.0, help="Optional physical HDR EV shift for HDR checkpoints.")
     output(p)
     p = sub("hashes", "Verify an external snapshot against its SHA256SUMS.txt. The manifest is not in Git.")
     path(p, "snapshot", "Directory containing SHA256SUMS.txt and the files it lists.")
@@ -272,6 +316,11 @@ def execute(a):
 
         mod.paths = layout
         return mod.evaluate_hdr(a.checkpoint.stem, "test", checkpoint=a.checkpoint, out_file=a.out)
+    if task == "evaluate-lpips":
+        require(a.run / "data/holdout/test_camera.json", a.checkpoint)
+        from room_recon.evaluation.evaluate_lpips import evaluate_full
+
+        return evaluate_full(a.checkpoint, a.run, out_file=a.out, phase="test", seq_id=a.seq_id)
     if task == "extract-mesh":
         require(a.run / "data/holdout/test.npz", a.checkpoint, a.checkpoint.parent / "views.json")
         a.out.mkdir(exist_ok=True, parents=True)
@@ -283,8 +332,42 @@ def execute(a):
 
         mod.paths = layout
         return mod.extract_mesh(
-            a.checkpoint.stem, checkpoint=a.checkpoint, out_dir=a.out, voxel_size=a.voxel_size
+            a.checkpoint.stem,
+            checkpoint=a.checkpoint,
+            out_dir=a.out,
+            voxel_size=a.voxel_size,
+            ev_shift=a.ev,
+            bake_uv=a.bake_uv,
+            uv_tris=a.uv_tris,
+            uv_tex_size=a.uv_tex_size,
         )
+    if task == "bake-uv-mesh":
+        require(a.mesh, a.checkpoint)
+        a.out.mkdir(exist_ok=True, parents=True)
+        views_dir = a.views_dir.expanduser().resolve() if a.views_dir else a.checkpoint.parent
+        from room_recon.hd_geometry.bake_uv_mesh import bake_uv_mesh
+
+        return bake_uv_mesh(
+            a.mesh,
+            a.checkpoint,
+            a.out,
+            target_tris=a.target_tris,
+            tex_size=a.tex_size,
+            ev_shift=a.ev,
+            views_dir=views_dir,
+        )
+    if task == "benchmark-104938":
+        require(a.run / "data" / str(a.seq_id) / "localmap.npy")
+        a.out.mkdir(exist_ok=True, parents=True)
+        from room_recon.experiments.seq104938_benchmark import run_seq104938_benchmark
+
+        return run_seq104938_benchmark(a.run, a.out, seq_id=a.seq_id, steps_scale=a.steps_scale)
+    if task == "closed-loop-ab":
+        require(a.run / "clouds/B_sparse.ply", a.prep_from / "seed.npz")
+        a.out.mkdir(exist_ok=True, parents=True)
+        from room_recon.experiments.closed_loop_ab import run_closed_loop_ab
+
+        return run_closed_loop_ab(a.run, a.prep_from, a.out, steps_scale=a.steps_scale)
     if task == "compare-tours":
         require(a.left, a.right)
         a.out.mkdir(exist_ok=True, parents=True)
@@ -300,6 +383,7 @@ def execute(a):
             right_label=a.right_label,
             ss=a.ss,
             blur=a.blur,
+            left_ev=a.left_ev,
             right_ev=a.right_ev,
         )
     if task == "compare-grid":
@@ -309,7 +393,7 @@ def execute(a):
         a.out.mkdir(exist_ok=True, parents=True)
         from room_recon.visualization.render_off_trajectory import compare_grid
 
-        return compare_grid(a.checkpoints, a.labels, a.out)
+        return compare_grid(a.checkpoints, a.labels, a.out, ev_shift=a.ev_shift)
     if task in SNAPSHOT_TASKS:
         b = a.snapshot
         cache = b / "reproduce/data"
