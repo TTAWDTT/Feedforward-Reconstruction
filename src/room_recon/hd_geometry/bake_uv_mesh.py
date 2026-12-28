@@ -902,21 +902,221 @@ def _load_mesh_ply(mesh_ply):
     )
 
 
+def _box_project_uv_atlas(verts, faces, tex_size=4096, padding_px=4):
+    """Fast deterministic non-overlapping 6-axis planar-slab UV atlas packer (<3s fallback)."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    v0 = verts[faces[:, 0]]
+    v1 = verts[faces[:, 1]]
+    v2 = verts[faces[:, 2]]
+    fn = np.cross(v1 - v0, v2 - v0)
+    fn_len = np.maximum(1e-12, np.linalg.norm(fn, axis=1, keepdims=True))
+    fn = fn / fn_len
+    centers = (v0 + v1 + v2) / 3.0
+
+    # Assign each face to one of 6 dominant normal directions (+X,-X,+Y,-Y,+Z,-Z) and 18 cm plane slabs
+    # so disconnected overlapping layers (e.g. chair back vs wall behind it) separate cleanly into charts.
+    dom_axis = np.argmax(np.abs(fn), axis=1)
+    dom_sign = (fn[np.arange(len(fn)), dom_axis] >= 0).astype(np.int32)
+    bucket = dom_axis * 2 + dom_sign
+    slab = np.floor(centers[np.arange(len(fn)), dom_axis] / 0.18).astype(np.int32)
+    key = bucket.astype(np.int64) * 100000 + (slab.astype(np.int64) + 50000)
+
+    # Split faces sharing same (bucket, slab) into connected vertex-sharing components.
+    n_f = len(faces)
+    n_v = len(verts)
+    f_idx = np.repeat(np.arange(n_f, dtype=np.int32), 3)
+    v_idx = faces.reshape(-1)
+    # Build face-face adjacency only between faces with identical key by encoding (vertex, key).
+    _, key_inv = np.unique(key, return_inverse=True)
+    vk = v_idx.astype(np.int64) * (int(key_inv.max()) + 1) + key_inv[f_idx]
+    order = np.argsort(vk)
+    vk_s = vk[order]
+    f_s = f_idx[order]
+    same = vk_s[1:] == vk_s[:-1]
+    u_e = f_s[:-1][same]
+    v_e = f_s[1:][same]
+    adj = coo_matrix((np.ones(len(u_e), dtype=np.int8), (u_e, v_e)), shape=(n_f, n_f))
+    n_comp, comp_id = connected_components(adj, directed=False)
+
+    # Tangent projection axes for each dominant normal axis 0(X)->(Y,Z), 1(Y)->(X,Z), 2(Z)->(X,Y).
+    proj_axes = ((1, 2), (0, 2), (0, 1))
+    comp_order = np.argsort(comp_id)
+    comp_sorted = comp_id[comp_order]
+    splits = np.flatnonzero(np.diff(comp_sorted)) + 1
+    groups = np.split(comp_order, splits)
+
+    charts = []
+    for f_ids in groups:
+        ax = int(dom_axis[f_ids[0]])
+        a0, a1 = proj_axes[ax]
+        tri_v = verts[faces[f_ids]]  # (k, 3, 3)
+        pu = tri_v[:, :, a0]
+        pv = tri_v[:, :, a1]
+        u0, u1 = float(pu.min()), float(pu.max())
+        v0m, v1m = float(pv.min()), float(pv.max())
+        cw = max(1e-4, u1 - u0)
+        ch = max(1e-4, v1m - v0m)
+        charts.append((f_ids, (pu - u0).astype(np.float32), (pv - v0m).astype(np.float32), cw, ch))
+
+    # Sort charts by height descending and binary-search global metric scale to pack into [0, tex_size]^2.
+    charts.sort(key=lambda c: c[4], reverse=True)
+    pad = 4.0 if len(charts) <= 6000 else (2.0 if len(charts) <= 20000 else 1.0)
+
+    def _try_pack(scale, cur_pad):
+        x, y, row_h = cur_pad, cur_pad, 0.0
+        placed = []
+        for _, _, _, cw, ch in charts:
+            pw = max(1.0, cw * scale)
+            ph = max(1.0, ch * scale)
+            if pw + 2 * cur_pad > tex_size or ph + 2 * cur_pad > tex_size:
+                return None
+            if x + pw + cur_pad > tex_size:
+                x = cur_pad
+                y += row_h + cur_pad
+                row_h = 0.0
+            if y + ph + cur_pad > tex_size:
+                return None
+            placed.append((x, y))
+            x += pw + cur_pad
+            if ph > row_h:
+                row_h = ph
+        return placed
+
+    total_area = sum(c[3] * c[4] for c in charts)
+    hi_s = float(np.sqrt((tex_size * tex_size * 0.85) / max(1e-6, total_area)))
+    best_s, best_placed = None, None
+    for try_pad in (pad, 1.0, 0.0):
+        lo_s = hi_s * 0.05
+        while _try_pack(lo_s, try_pad) is None and lo_s > 0.25:
+            lo_s *= 0.5
+        res0 = _try_pack(lo_s, try_pad)
+        if res0 is None:
+            continue
+        best_s, best_placed = lo_s, res0
+        cur_hi = hi_s
+        for _ in range(18):
+            mid = 0.5 * (lo_s + cur_hi)
+            res = _try_pack(mid, try_pad)
+            if res is not None:
+                best_s, best_placed = mid, res
+                lo_s = mid
+            else:
+                cur_hi = mid
+        break
+    assert best_placed is not None, f"Failed to pack {len(charts)} UV charts into {tex_size}x{tex_size}"
+
+    # Build per-chart deduplicated UV vertices (sharing vertices inside each chart, split across chart seams).
+    vmapping_parts = []
+    faces_parts = []
+    uv_parts = []
+    v_offset = 0
+    inv_tex = 1.0 / float(tex_size)
+    for (f_ids, loc_u, loc_v, _, _), (ox, oy) in zip(charts, best_placed):
+        sub_f = faces[f_ids]
+        uniq_v, inv = np.unique(sub_f.reshape(-1), return_inverse=True)
+        # First occurrence UV per unique vertex inside this chart.
+        first_pos = np.empty(len(uniq_v), dtype=np.int32)
+        first_pos[inv] = np.arange(len(inv), dtype=np.int32)
+        fu = loc_u.reshape(-1)[first_pos] * best_s + ox
+        fv = loc_v.reshape(-1)[first_pos] * best_s + oy
+        vmapping_parts.append(uniq_v.astype(np.int32))
+        faces_parts.append(inv.reshape(-1, 3).astype(np.int32) + v_offset)
+        uv_parts.append(np.column_stack([fu * inv_tex, fv * inv_tex]).astype(np.float32))
+        v_offset += len(uniq_v)
+
+    return (
+        np.concatenate(vmapping_parts),
+        np.vstack(faces_parts),
+        np.vstack(uv_parts),
+        f"box_atlas({len(charts)}_charts,scale={best_s:.1f}px/m)",
+    )
+
+
+def _set_opt(obj, val, *names):
+    for name in names:
+        if hasattr(obj, name):
+            setattr(obj, name, val)
+            return
+
+
+def _xatlas_worker(verts_dec, faces_dec, tex_size, out_file):
+    import xatlas
+
+    atlas = xatlas.Atlas()
+    atlas.add_mesh(verts_dec, faces_dec)
+    chart_opts = xatlas.ChartOptions()
+    _set_opt(chart_opts, 1, "max_iterations", "maxIterations")
+    _set_opt(chart_opts, 6.0, "max_cost", "maxCost")
+    _set_opt(chart_opts, 1.0, "normal_deviation_weight", "normalDeviationWeight")
+    _set_opt(chart_opts, 0.01, "roundness_weight", "roundnessWeight")
+    _set_opt(chart_opts, 4.0, "straightness_weight", "straightnessWeight")
+    _set_opt(chart_opts, True, "fix_winding", "fixWinding")
+    pack_opts = xatlas.PackOptions()
+    _set_opt(pack_opts, int(tex_size), "resolution")
+    _set_opt(pack_opts, 4, "padding")
+    _set_opt(pack_opts, True, "bilinear")
+    _set_opt(pack_opts, True, "block_align", "blockAlign")
+    _set_opt(pack_opts, False, "brute_force", "bruteForce")
+    atlas.generate(chart_options=chart_opts, pack_options=pack_opts)
+    vmapping, indices, uvs = atlas[0]
+    np.savez(out_file, vmapping=vmapping, indices=indices, uvs=uvs)
+
+
+def _unwrap_uvs(verts_dec, faces_dec, tex_size=4096, xatlas_timeout_s=150):
+    """Run tuned xatlas with hard timeout, falling back to fast planar-slab UV atlas if xatlas stalls."""
+    try:
+        import xatlas  # noqa: F401
+        has_xatlas = True
+    except ImportError:
+        has_xatlas = False
+
+    if has_xatlas and xatlas_timeout_s > 0:
+        import multiprocessing
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_npz = str(Path(tmpdir) / "uv.npz")
+            ctx = multiprocessing.get_context("spawn")
+            proc = ctx.Process(target=_xatlas_worker, args=(verts_dec, faces_dec, int(tex_size), out_npz))
+            proc.start()
+            proc.join(timeout=float(xatlas_timeout_s))
+            if proc.is_alive():
+                proc.terminate()
+                proc.join(timeout=5.0)
+                print(
+                    f"[UV Bake] xatlas exceeded {xatlas_timeout_s}s on {len(faces_dec):,} tris; "
+                    f"falling back to fast 6-axis planar-slab UV atlas.",
+                    flush=True,
+                )
+            elif proc.exitcode == 0 and Path(out_npz).is_file():
+                d = np.load(out_npz)
+                return (
+                    np.asarray(d["vmapping"], dtype=np.int32),
+                    np.asarray(d["indices"], dtype=np.int32),
+                    np.asarray(d["uvs"], dtype=np.float32),
+                    "xatlas",
+                )
+    return _box_project_uv_atlas(verts_dec, faces_dec, tex_size=int(tex_size), padding_px=4)
+
+
 @torch.no_grad()
 def bake_uv_mesh(
     mesh_ply,
     checkpoint,
     out_dir,
     *,
-    target_tris=250000,
+    target_tris=120000,
     tex_size=4096,
     max_views=160,
     render_w=960,
     render_h=720,
     ev_shift=0.25,
     views_dir=None,
+    xatlas_timeout_s=150,
 ):
-    """Simplify a high-res TSDF mesh, xatlas-unwrap UVs, bake a 4K 3DGS texture atlas, and export OBJ+MTL+PNG+GLB."""
+    """Simplify a high-res TSDF mesh, unwrap UVs (xatlas with fast fallback), bake a 4K 3DGS texture atlas, and export OBJ+MTL+PNG+GLB."""
     t0 = time.time()
     mesh_ply = Path(mesh_ply)
     dest = Path(out_dir)
@@ -942,20 +1142,20 @@ def bake_uv_mesh(
         flush=True,
     )
 
-    # 3. UV unwrapping via xatlas
-    try:
-        import xatlas
-    except ImportError as exc:
-        raise ImportError("Install xatlas: pip install xatlas fast-simplification trimesh") from exc
-
-    vmapping, indices, uvs = xatlas.parametrize(verts_dec, faces_dec)
+    # 3. UV unwrapping (tuned xatlas with deterministic 150s timeout fallback to planar-slab atlas)
+    vmapping, indices, uvs, unwrapper = _unwrap_uvs(
+        verts_dec, faces_dec, tex_size=int(tex_size), xatlas_timeout_s=int(xatlas_timeout_s)
+    )
     vmapping = np.asarray(vmapping, dtype=np.int32)
     verts_uv = np.ascontiguousarray(verts_dec[vmapping], dtype=np.float32)
     norms_uv = np.ascontiguousarray(norms_dec[vmapping], dtype=np.float32)
     vcols_uv = np.ascontiguousarray(vcols_dec[vmapping], dtype=np.uint8)
     faces_uv = np.ascontiguousarray(indices, dtype=np.int32)
     uvs = np.ascontiguousarray(uvs, dtype=np.float32)
-    print(f"[UV Bake] xatlas parametrized: {len(verts_uv):,} UV verts, {len(faces_uv):,} tris", flush=True)
+    print(
+        f"[UV Bake] Unwrapped via {unwrapper}: {len(verts_uv):,} UV verts, {len(faces_uv):,} tris",
+        flush=True,
+    )
 
     # 4. Multi-view high-res 3DGS rendering
     params = load(ckpt_ref)[0]
@@ -1085,6 +1285,7 @@ def bake_uv_mesh(
         source_mesh=str(mesh_ply),
         checkpoint=str(checkpoint),
         simplifier=simplifier,
+        unwrapper=unwrapper,
         orig_vertices=int(len(verts_hi)),
         orig_triangles=int(len(faces_hi)),
         decimated_vertices=int(len(verts_dec)),
