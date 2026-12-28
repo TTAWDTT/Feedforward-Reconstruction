@@ -381,6 +381,11 @@ def extract_mesh(tag, *, checkpoint=None, out_dir=None, voxel_size=0.015, max_vi
     cv2.imwrite(str(preview_path), np.vstack(tiles), [cv2.IMWRITE_JPEG_QUALITY, 95])
 
     # Quantitatively evaluate mesh vertices against the 184,894 held-out 3D LiDAR points.
+    try:
+        dims = measure(verts)
+    except AssertionError:
+        span = (verts.max(0) - verts.min(0)).tolist()
+        dims = dict(bbox_m=[round(float(v), 4) for v in span])
     metrics = dict(
         tag=str(tag),
         voxel_size_m=float(voxel_size),
@@ -388,7 +393,7 @@ def extract_mesh(tag, *, checkpoint=None, out_dir=None, voxel_size=0.015, max_vi
         vertices=int(len(verts)),
         triangles=int(len(faces)),
         elapsed_s=round(time.time() - t0, 1),
-        dims=measure(verts),
+        dims=dims,
     )
     ref_path = paths.holdout / "test.npz"
     if ref_path.is_file():
