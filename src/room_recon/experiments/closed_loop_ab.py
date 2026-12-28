@@ -728,11 +728,12 @@ def plot_closed_loop_curves(results: dict[str, Any], out_path: Path) -> Path | N
             markersize=6.5,
             label=display_names[key],
         )
+        y_off = {"Init-HD": 4, "Init-B": -2, "Init-A": -9}.get(key, -3)
         ax.annotate(
             f"{ys[-1]:.2f}",
             (xs[-1], ys[-1]),
             textcoords="offset points",
-            xytext=(6, -3),
+            xytext=(6, y_off),
             fontsize=8.5,
             color=palette[key],
             fontweight="bold",
@@ -792,8 +793,8 @@ def plot_closed_loop_curves(results: dict[str, Any], out_path: Path) -> Path | N
         _final_ckpt(axis2["views_48"]["Init-B"]),
         _final_ckpt(axis1["Init-B"]),
     ]
-    x_pos = np.arange(len(regimes))
-    bar_w = 0.34
+    x_pos = np.arange(len(regimes)) * 1.15
+    bar_w = 0.42
 
     # Panel (c): Sparse-view Novel-View PSNR (+ LPIPS annotation).
     ax = axes[1, 0]
@@ -805,21 +806,21 @@ def plot_closed_loop_curves(results: dict[str, Any], out_path: Path) -> Path | N
         for bar, rec in zip(bars, recs):
             val = bar.get_height()
             lp = rec["physical_hdr"].get("lpips")
-            txt = f"{val:.2f} dB\n(LPIPS {lp:.3f})" if lp is not None else f"{val:.2f} dB"
+            txt = f"{val:.2f} dB\nLPIPS {lp:.3f}" if lp is not None else f"{val:.2f} dB"
             ax.text(
                 bar.get_x() + bar.get_width() / 2,
                 val + 0.35,
                 txt,
                 ha="center",
                 va="bottom",
-                fontsize=8.0,
+                fontsize=7.3,
                 fontweight="bold",
             )
     ax.set_title("(c) Sparse-View Novel-View Quality (58 Held-Out Views)")
     ax.set_xticks(x_pos)
     ax.set_xticklabels(regimes)
     ax.set_ylabel("Held-Out PSNR (dB) ↑")
-    ax.set_ylim(0, max(max(a_psnr), max(b_psnr)) + 4.5)
+    ax.set_ylim(0, max(max(a_psnr), max(b_psnr)) + 5.5)
     ax.legend(loc="upper left", frameon=True, framealpha=0.92)
 
     # Panel (d): Sparse-view LiDAR Depth within 5 cm (%) + front10 floater rate annotation.
