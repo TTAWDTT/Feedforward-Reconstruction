@@ -39,11 +39,43 @@ def _copy_prep_from(src, dst, products):
     print(f"Reused precomputed geometry, views, and depth_full from {src}", flush=True)
 
 
-def train(base, model, out, mode="baseline", prep_from=None):
+def _sync_round(out, sync_dir, filenames):
+    if sync_dir is None:
+        return
+    dst = Path(sync_dir)
+    dst.mkdir(parents=True, exist_ok=True)
+    for name in filenames:
+        src_p = out / name
+        dst_p = dst / name
+        if src_p.is_file():
+            shutil.copy2(src_p, dst_p)
+        elif src_p.is_dir():
+            shutil.copytree(src_p, dst_p, dirs_exist_ok=True)
+
+
+def _restore_sync(out, sync_dir):
+    if sync_dir is None:
+        return
+    src = Path(sync_dir)
+    if not src.is_dir():
+        return
+    for item in src.iterdir():
+        if item.name == "generated":
+            continue
+        dst = out / item.name
+        if item.is_file() and not dst.is_file():
+            shutil.copy2(item, dst)
+        elif item.is_dir() and not dst.exists():
+            shutil.copytree(item, dst)
+    print(f"Restored prior checkpoints from {src}", flush=True)
+
+
+def train(base, model, out, mode="baseline", prep_from=None, sync_dir=None):
     layout = Paths.for_data(base / "data", base, out, model=model)
     layout.products.mkdir(parents=True, exist_ok=True)
     run = layout.run
     run("gaussian.cuda_rasterizer")
+    _restore_sync(out, sync_dir)
     if prep_from is not None:
         _copy_prep_from(prep_from, out, layout.products)
     else:
@@ -59,21 +91,39 @@ def train(base, model, out, mode="baseline", prep_from=None):
         run("hd_geometry.colorize_gaussian_seeds")
 
     if mode in ("pro", "hdr"):
-        run("gaussian.optimize_gaussians", "g1", 2600, 560, "none", 0, mode)
+        if not (out / "g1.npz").is_file() or not (out / "g1_grad.npy").is_file():
+            run("gaussian.optimize_gaussians", "g1", 2600, 560, "none", 0, mode)
+            _sync_round(out, sync_dir, ("g1.npz", "g1_grad.npy", "g1_loss.json", "g1"))
         if prep_from is None:
             run("hd_geometry.recolor_with_refined_poses", "g1")
             run("hd_geometry.reject_floating_layers")
             run("hd_geometry.fit_mls_surface")
-        run("gaussian.split_by_gradient", "g1", "seed2", 160000)
-        run("gaussian.optimize_gaussians", "g2", 4800, 896, "seed2", 2, mode)
-        run("gaussian.split_by_gradient", "g2", "seed3", 200000)
-        run("gaussian.optimize_gaussians", "g3", 6000, 1120, "seed3", 2, mode)
+        if not (out / "seed2.npz").is_file():
+            run("gaussian.split_by_gradient", "g1", "seed2", 160000)
+            _sync_round(out, sync_dir, ("seed2.npz",))
+        if not (out / "g2.npz").is_file() or not (out / "g2_grad.npy").is_file():
+            run("gaussian.optimize_gaussians", "g2", 4800, 896, "seed2", 2, mode)
+            _sync_round(out, sync_dir, ("g2.npz", "g2_grad.npy", "g2_loss.json", "g2"))
+        if not (out / "seed3.npz").is_file():
+            run("gaussian.split_by_gradient", "g2", "seed3", 200000)
+            _sync_round(out, sync_dir, ("seed3.npz",))
+        if not (out / "g3.npz").is_file() or not (out / "g3_grad.npy").is_file():
+            run("gaussian.optimize_gaussians", "g3", 6000, 1120, "seed3", 2, mode)
+            _sync_round(out, sync_dir, ("g3.npz", "g3_grad.npy", "g3_loss.json", "g3"))
         if prep_from is None:
             run("hd_geometry.transfer_gaussian_colors")
             run("hd_geometry.select_metric_detail")
             run("hd_geometry.multiscale_consensus")
-        run("gaussian.split_by_gradient", "g3", "seed4", 180000)
-        run("gaussian.optimize_gaussians", "g4", 5600, 1120, "seed4", 2, mode)
+        if not (out / "seed4.npz").is_file():
+            run("gaussian.split_by_gradient", "g3", "seed4", 180000)
+            _sync_round(out, sync_dir, ("seed4.npz",))
+        if not (out / "g4.npz").is_file():
+            run("gaussian.optimize_gaussians", "g4", 5600, 1120, "seed4", 2, mode)
+            _sync_round(
+                out,
+                sync_dir,
+                ("g4_mid.npz", "g4_q3.npz", "g4.npz", "g4_loss.json", "g4_mid", "g4_q3", "g4"),
+            )
         tag = _pick_dev_best(out, ("g4_mid", "g4_q3", "g4"))
     elif mode == "geolock":
         run("gaussian.optimize_gaussians", "g1", 2600, 512, "none", 0, "geolock")
