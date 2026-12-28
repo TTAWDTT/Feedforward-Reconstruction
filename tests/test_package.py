@@ -90,6 +90,33 @@ class PackageTests(unittest.TestCase):
         reference = sum(offset[:, i : i + 1] * cam[i, :3] for i in range(3))
         np.testing.assert_array_equal(opening_coordinates(pts, cam), reference)
 
+    def test_sh_basis_and_modes(self):
+        import torch
+
+        from room_recon.gaussian.cuda_rasterizer import sh_basis
+
+        d = torch.nn.functional.normalize(torch.randn(16, 3), dim=-1)
+        torch.testing.assert_close(sh_basis(d, 3), d)
+        b2 = sh_basis(d, 8)
+        self.assertEqual(tuple(b2.shape), (16, 8))
+        torch.testing.assert_close(b2[:, :3], d)
+        b3 = sh_basis(d, 15)
+        self.assertEqual(tuple(b3.shape), (16, 15))
+        torch.testing.assert_close(b3[:, :8], b2)
+
+    def test_train_mode_and_new_commands_parse(self):
+        p = cli.parser()
+        a1 = p.parse_args(["train", "--run", "r", "--model", "m", "--out", "o"])
+        self.assertEqual(a1.mode, "baseline")
+        a2 = p.parse_args(["train", "--run", "r", "--model", "m", "--out", "o", "--mode", "geolock"])
+        self.assertEqual(a2.mode, "geolock")
+        a3 = p.parse_args(["build-cuda"])
+        self.assertEqual(a3.arch, "auto")
+        a4 = p.parse_args(["evaluate-gs-depth", "--run", "r", "--checkpoint", "c.npz", "--out", "o.json"])
+        self.assertEqual(a4.task, "evaluate-gs-depth")
+        a5 = p.parse_args(["compare-tours", "--left", "a.npz", "--right", "b.npz", "--out", "cmp"])
+        self.assertEqual(a5.task, "compare-tours")
+
 
 if __name__ == "__main__":
     unittest.main()

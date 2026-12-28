@@ -3,13 +3,14 @@ import sys
 import numpy as np
 import torch
 
-from room_recon.gaussian.checkpoints import archive, load
+from room_recon.gaussian.checkpoints import archive, load, load_meta
 from room_recon.gaussian.cuda_rasterizer import Rquat, T
 from room_recon.runtime import paths
 
 
 def split(src, dst, add):
     params, aff, poses = load(src)
+    meta = load_meta(src)
     g = T(np.load(paths.out / (src + "_grad.npy")))
     wt = g[:, 0] / (g[:, 1] + 8.0) ** 0.63
     keep = (params[3].sigmoid() > 0.04) & torch.isfinite(wt)
@@ -26,8 +27,11 @@ def split(src, dst, add):
     out = [torch.cat([a[keep], a[take], a[take]], 0) for a in params]
     out[0][-len(k) :] += shift
     out[0][-2 * len(k) : -len(k)] -= shift
+    out_meta = {
+        key: torch.cat([val[keep], val[take], val[take]], 0) for key, val in meta.items()
+    } or None
     print("prune and split", len(w), "to", len(out[0]), flush=True)
-    archive(dst, out, aff, poses)
+    archive(dst, out, aff, poses, meta=out_meta)
 
 
 if __name__ == "__main__":

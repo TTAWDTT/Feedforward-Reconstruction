@@ -86,6 +86,17 @@ $run = "work/cache-run"
 & $rr train --run $run --model weights --out work/hd-run
 ```
 
+Linux 与 Google Colab A100 同样支持完整训练与视频渲染。`room-recon build-cuda --arch auto` 会按当前显卡自动编译 `libsplat.so` 并检查前向和反向梯度，视频编码器在无 `h264_nvenc` 时自动回退到 `libx264`。启用 `--mode geolock` 会额外开启可微深度约束、玻璃穿透过滤、平面压薄与细杆防膨正则、2 阶球谐以及物理曝光先验，并同步输出 3DGS 留出深度评测与离轨压测图：
+
+```bash
+room-recon build-cuda --arch auto
+room-recon train --run work/raw-run --model weights --mode geolock --out work/hd-geolock
+room-recon evaluate-gs-depth --run work/raw-run --checkpoint work/hd-geolock/g4_mid.npz --out work/gs_depth.json
+room-recon compare-tours --left work/hd-run/g4_mid.npz --right work/hd-geolock/g4_mid.npz --out work/cmp
+```
+
+Colab A100 一键实验笔记本位于 [colab_a100_m1_m2.ipynb](notebooks/colab_a100_m1_m2.ipynb)。
+
 训练工作目录保留 `g4_mid.npz`，成品位于 `work/hd-run/generated/`，包括 `HD_metric.ply`、`HD_mls.ply`、`HD_consensus.ply`、`Room_GS.ply`、离线漫游页面与 `room-tour.mp4`。量测使用米制点云，三维高斯用于外观渲染。
 
 ## 单独重渲染

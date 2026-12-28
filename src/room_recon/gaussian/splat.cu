@@ -1,7 +1,11 @@
 // Project-specific pinhole Gaussian compositor, float32, front-to-back.
 #include <cuda_runtime.h>
 #include <stdint.h>
+#ifdef _WIN32
 #define API extern "C" __declspec(dllexport)
+#else
+#define API extern "C" __attribute__((visibility("default")))
+#endif
 constexpr int B=16;
 struct G {float u,v,a,b,c,o,r,g,k,z;};
 __global__ void emit(const G* gs,int n,int w,int h,int* counts,long long *keys,int* ids){
@@ -24,7 +28,7 @@ __global__ void indexer(const long long *keys,int n,int2* spans){
  if(!i||int(keys[i-1]>>32)!=t)spans[t].x=i;
  if(i+1==n||int(keys[i+1]>>32)!=t)spans[t].y=i+1;
 }
-template<bool BW> __global__ void composite(const G* gs,const int* ids,const int2* spans,int w,int h,float4* image,const float4* grad,G* dg){
+template<bool BW> __global__ void composite(const G* gs,const int* ids,const int2* spans,int w,int h,float4* image,const float4* grad,G* dg,float* alpha_out){
  __shared__ G batch[256];__shared__ int ix[256];
  int x=blockIdx.x*B+threadIdx.x%B, y=blockIdx.y*B+threadIdx.x/B;
  int2 q=spans[blockIdx.y*gridDim.x+blockIdx.x];
@@ -58,7 +62,10 @@ template<bool BW> __global__ void composite(const G* gs,const int* ids,const int
      T*=1.f-a;
    }
  }
- if(!BW&&valid) image[p]=col;
+ if(!BW&&valid){
+   image[p]=col;
+   if(alpha_out)alpha_out[p]=1.f-T;
+ }
 }
 API int bins(int n,int w,int h,G* data,int* counts,long long* keys,int* ids,cudaStream_t stream){
  if(n)emit<<<(n+255)/256,256,0,stream>>>(data,n,(w+15)/16,(h+15)/16,counts,keys,ids);
@@ -66,10 +73,16 @@ API int bins(int n,int w,int h,G* data,int* counts,long long* keys,int* ids,cuda
 }
 API int mix(int n,int w,int h,G* data,long long* keys,int* ids,int2* span,float4* out,float4* grad,G* dg,cudaStream_t stream){
  dim3 grid((w+15)/16,(h+15)/16);
- if(grad)composite<true><<<grid,256,0,stream>>>(data,ids,span,w,h,out,grad,dg);
+ if(grad)composite<true><<<grid,256,0,stream>>>(data,ids,span,w,h,out,grad,dg,nullptr);
  else{
    if(n)indexer<<<(n+255)/256,256,0,stream>>>(keys,n,span);
-   composite<false><<<grid,256,0,stream>>>(data,ids,span,w,h,out,nullptr,nullptr);
+   composite<false><<<grid,256,0,stream>>>(data,ids,span,w,h,out,nullptr,nullptr,nullptr);
  }
+ return cudaGetLastError();
+}
+API int mix_alpha(int n,int w,int h,G* data,long long* keys,int* ids,int2* span,float4* out,float* alpha_out,cudaStream_t stream){
+ dim3 grid((w+15)/16,(h+15)/16);
+ if(n)indexer<<<(n+255)/256,256,0,stream>>>(keys,n,span);
+ composite<false><<<grid,256,0,stream>>>(data,ids,span,w,h,out,nullptr,nullptr,alpha_out);
  return cudaGetLastError();
 }

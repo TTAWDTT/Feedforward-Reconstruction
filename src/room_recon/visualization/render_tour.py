@@ -31,6 +31,39 @@ def opening_coordinates(x, camera_to_world):
     return np.einsum("ij,jk->ik", x - camera_to_world[:3, 3], camera_to_world[:3, :3], optimize=False)
 
 
+def _video_encoder_args():
+    """Use h264_nvenc when supported by FFmpeg + GPU, else fall back cleanly to libx264."""
+    try:
+        encoders = sp.check_output(["ffmpeg", "-hide_banner", "-encoders"], text=True, stderr=sp.DEVNULL)
+        if "h264_nvenc" in encoders:
+            probe = sp.run(
+                [
+                    "ffmpeg",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=c=black:s=64x64:d=0.04",
+                    "-frames:v",
+                    "1",
+                    "-c:v",
+                    "h264_nvenc",
+                    "-f",
+                    "null",
+                    "-",
+                ],
+                stdout=sp.DEVNULL,
+                stderr=sp.DEVNULL,
+            )
+            if probe.returncode == 0:
+                return ["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "16", "-b:v", "0"]
+    except (OSError, sp.SubprocessError):
+        pass
+    return ["-c:v", "libx264", "-preset", "slow", "-crf", "16"]
+
+
 def movie(checkpoint, cloud, output):
     output.parent.mkdir(exist_ok=True, parents=True)
     params = load(checkpoint)[0]
@@ -62,16 +95,7 @@ def movie(checkpoint, cloud, output):
         "bt709",
         "-color_trc",
         "bt709",
-        "-c:v",
-        "h264_nvenc",
-        "-preset",
-        "p5",
-        "-rc",
-        "vbr",
-        "-cq",
-        "16",
-        "-b:v",
-        "0",
+        *_video_encoder_args(),
         "-movflags",
         "+faststart",
         str(output),

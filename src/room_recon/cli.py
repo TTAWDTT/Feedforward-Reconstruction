@@ -27,9 +27,30 @@ SNAPSHOT_TASKS = {
 }
 HD_TASKS = {"verify-hd", "replay", "evaluate-checkpoint"}
 MODEL_TASKS = {"infer", "extend", "sensitivity", "from-raw", "from-cache", "train"}
-GPU_TASKS = {"render-tour", "train", "replay", "evaluate-checkpoint", "check-cuda"}
+GPU_TASKS = {
+    "render-tour",
+    "train",
+    "replay",
+    "evaluate-checkpoint",
+    "evaluate-gs-depth",
+    "compare-tours",
+    "check-cuda",
+}
 SNAPSHOT_HELP = "External main snapshot with reproduce/data, evidence and clouds. Not included in Git."
 HD_HELP = "External HD snapshot with results and PLY files. Not included in Git."
+
+
+def _cuda_lib_name():
+    return "splat.dll" if os.name == "nt" else "libsplat.so"
+
+
+def _detect_cuda_arch():
+    import torch
+
+    if not torch.cuda.is_available():
+        raise ValueError("CUDA GPU not available for --arch auto. Specify e.g. --arch sm_80.")
+    major, minor = torch.cuda.get_device_capability(0)
+    return f"sm_{major}{minor}"
 
 
 def parser():
@@ -59,8 +80,12 @@ def parser():
 
     p = sub("download", "Download and verify the pinned MapAnything weights.")
     output(p)
-    p = sub("build-cuda", "Compile splat.cu with MSVC and nvcc, then check forward and backward on CUDA.")
-    p.add_argument("--arch", default="sm_89", help="CUDA architecture, default sm_89 for RTX 4060.")
+    p = sub("build-cuda", "Compile splat.cu with nvcc (Windows or Linux), then check forward and backward on CUDA.")
+    p.add_argument(
+        "--arch",
+        default="auto",
+        help="CUDA architecture such as sm_80 (A100), sm_89 (4060/L4), sm_75 (T4), or auto.",
+    )
     sub("check-cuda", "Compare CUDA rasterization and gradients to PyTorch.")
     for name, flag, desc in [
         ("from-raw", "raw", "Decode three original capture directories"),
@@ -85,10 +110,26 @@ def parser():
     path(p, "run", "Completed --showcase run containing data, evidence and clouds.")
     model(p)
     output(p)
-    p = sub("render-tour", "Render the 40 s silent 1080p tour with CUDA and FFmpeg h264_nvenc.")
+    p.add_argument(
+        "--mode",
+        choices=("baseline", "geolock"),
+        default="baseline",
+        help="Training mode: baseline (original 4-round SH-1) or geolock (depth/normal lock, planar-rod reg, SH-2).",
+    )
+    p = sub("render-tour", "Render the 40 s silent 1080p tour with CUDA and FFmpeg (NVENC or libx264).")
     path(p, "checkpoint", "Gaussian training checkpoint, e.g. g4_mid.npz.")
     path(p, "cloud", "E_expanded.ply for the opening wipe.")
     path(p, "out", "New .mp4 file. Existing files are not overwritten.")
+    p = sub("evaluate-gs-depth", "Evaluate rendered 3DGS depth against the 58 held-out LiDAR depth maps (CUDA).")
+    path(p, "run", "Completed --showcase run containing data/holdout/test_ranges.npz.")
+    path(p, "checkpoint", "Gaussian checkpoint .npz to evaluate.")
+    path(p, "out", "Output JSON file for rendered 3DGS depth metrics.")
+    p = sub("compare-tours", "Render side-by-side off-trajectory images and a split-screen comparison tour (CUDA).")
+    path(p, "left", "Left Gaussian checkpoint .npz (e.g. baseline).")
+    path(p, "right", "Right Gaussian checkpoint .npz (e.g. geolock).")
+    p.add_argument("--left-label", default="Baseline")
+    p.add_argument("--right-label", default="GeoLock")
+    output(p)
     p = sub("hashes", "Verify an external snapshot against its SHA256SUMS.txt. The manifest is not in Git.")
     path(p, "snapshot", "Directory containing SHA256SUMS.txt and the files it lists.")
     for name, desc in SNAPSHOT_TASKS.items():
@@ -142,11 +183,29 @@ def execute(a):
         return check_hashes(a.snapshot)
     cuda = Path(__file__).parent / "gaussian"
     if task == "build-cuda":
-        if os.name != "nt" or not re.fullmatch(r"sm_[0-9]{2,3}[a-z]?", a.arch):
-            raise ValueError("Use Windows and a CUDA architecture such as sm_89.")
-        subprocess.run([str(cuda / "build_cuda.cmd"), a.arch], check=True)
+        arch = _detect_cuda_arch() if a.arch == "auto" else a.arch
+        if not re.fullmatch(r"sm_[0-9]{2,3}[a-z]?", arch):
+            raise ValueError("Use a CUDA architecture such as sm_80, sm_89 or auto.")
+        if os.name == "nt":
+            subprocess.run([str(cuda / "build_cuda.cmd"), arch], check=True)
+        else:
+            subprocess.run(
+                [
+                    "nvcc",
+                    "-O3",
+                    f"-arch={arch}",
+                    "--use_fast_math",
+                    "-Xcompiler",
+                    "-fPIC",
+                    "-shared",
+                    str(cuda / "splat.cu"),
+                    "-o",
+                    str(cuda / "libsplat.so"),
+                ],
+                check=True,
+            )
         task = "check-cuda"
-    if task in GPU_TASKS and not (cuda / "splat.dll").is_file():
+    if task in GPU_TASKS and not (cuda / _cuda_lib_name()).is_file():
         raise ValueError("Compile first with room-recon build-cuda.")
     if task == "check-cuda":
         from room_recon.gaussian.cuda_rasterizer import test
@@ -159,6 +218,24 @@ def execute(a):
         from room_recon.visualization.render_tour import movie
 
         return movie(a.checkpoint, a.cloud, a.out)
+    if task == "evaluate-gs-depth":
+        require(a.run / "data/holdout/test_ranges.npz", a.checkpoint)
+        layout = Paths.for_data(a.run / "data", a.run, a.out.parent)
+        import room_recon.runtime as rt
+
+        rt.paths = layout
+        import room_recon.evaluation.evaluate_gs_depth as mod
+
+        mod.paths = layout
+        return mod.evaluate_gs_depth(a.checkpoint.stem, "test", checkpoint=a.checkpoint, out_file=a.out)
+    if task == "compare-tours":
+        require(a.left, a.right)
+        a.out.mkdir(exist_ok=True, parents=True)
+        if any(a.out.iterdir()):
+            raise ValueError("--out must be empty")
+        from room_recon.visualization.render_off_trajectory import compare_models
+
+        return compare_models(a.left, a.right, a.out, left_label=a.left_label, right_label=a.right_label)
     if task in SNAPSHOT_TASKS:
         b = a.snapshot
         cache = b / "reproduce/data"
@@ -218,7 +295,7 @@ def execute(a):
     if task == "train":
         from room_recon.gaussian.pipeline import train
 
-        return train(a.run, a.model, a.out)
+        return train(a.run, a.model, a.out, mode=a.mode)
     layout = Paths.for_data(
         cache, b, getattr(a, "out", Path.cwd()), model=getattr(a, "model", Path("weights"))
     )
