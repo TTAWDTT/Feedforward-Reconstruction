@@ -341,13 +341,13 @@ def extract_mesh(tag, *, checkpoint=None, out_dir=None, voxel_size=0.015, max_vi
     hi = np.percentile(xyz_np, 99.5, axis=0) + 0.12
     # Keep tight interior room envelope so outdoor background points don't bloat the voxel grid.
     lo = np.maximum(lo, np.array([-0.25, -0.25, -0.20], dtype=np.float32))
-    hi = np.minimum(hi, np.array([4.05, 8.95, 3.25], dtype=np.float32))
+    hi = np.minimum(hi, np.array([4.05, 8.95, 3.60], dtype=np.float32))
     dims = np.ceil((hi - lo) / voxel_size).astype(np.int32)
     print(f"Integrating TSDF mesh from {len(views)} 3DGS views on grid {dims.tolist()} ({voxel_size*100:.1f} cm)", flush=True)
 
     trunc = float(voxel_size * 4.0)
     tsdf, wvol = _integrate_tsdf(dims, lo.astype(np.float32), float(voxel_size), depths, weights, poses, fx_arr, cx, cy, trunc)
-    min_w = 0.65
+    min_w = 0.45
     tsdf, wvol = _fill_pinholes(tsdf, wvol, min_w)
     valid_mask = wvol >= min_w
 

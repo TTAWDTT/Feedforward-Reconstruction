@@ -84,13 +84,48 @@ def train(base, model, out, mode="baseline", prep_from=None, sync_dir=None):
         if mode in ("pro", "hdr"):
             run("gaussian.expand_multiview_bank")
             run("hd_geometry.prepare_depth_targets", "--edge-clean")
+        elif mode == "sharp":
+            run("hd_geometry.prepare_depth_targets", "--edge-clean")
         elif mode == "geolock":
             run("hd_geometry.prepare_depth_targets")
         run("hd_geometry.infer_840px_groups", 840, 22)
         run("hd_geometry.fuse_840px_depth")
         run("hd_geometry.colorize_gaussian_seeds")
 
-    if mode in ("pro", "hdr"):
+    if mode == "sharp":
+        # Two-split high-convergence sharp HDR schedule: no 3rd split before g4 so g4 polishes converged Gaussians.
+        if not (out / "g1.npz").is_file() or not (out / "g1_grad.npy").is_file():
+            run("gaussian.optimize_gaussians", "g1", 2400, 560, "none", 0, "sharp")
+            _sync_round(out, sync_dir, ("g1.npz", "g1_grad.npy", "g1_loss.json", "g1"))
+        if prep_from is None:
+            run("hd_geometry.recolor_with_refined_poses", "g1")
+            run("hd_geometry.reject_floating_layers")
+            run("hd_geometry.fit_mls_surface")
+        if not (out / "seed2.npz").is_file():
+            run("gaussian.split_by_gradient", "g1", "seed2", 140000)
+            _sync_round(out, sync_dir, ("seed2.npz",))
+        if not (out / "g2.npz").is_file() or not (out / "g2_grad.npy").is_file():
+            run("gaussian.optimize_gaussians", "g2", 4400, 896, "seed2", 2, "sharp")
+            _sync_round(out, sync_dir, ("g2.npz", "g2_grad.npy", "g2_loss.json", "g2"))
+        if not (out / "seed3.npz").is_file():
+            run("gaussian.split_by_gradient", "g2", "seed3", 180000)
+            _sync_round(out, sync_dir, ("seed3.npz",))
+        if not (out / "g3.npz").is_file() or not (out / "g3_grad.npy").is_file():
+            run("gaussian.optimize_gaussians", "g3", 5600, 1120, "seed3", 2, "sharp")
+            _sync_round(out, sync_dir, ("g3.npz", "g3_grad.npy", "g3_loss.json", "g3"))
+        if prep_from is None:
+            run("hd_geometry.transfer_gaussian_colors")
+            run("hd_geometry.select_metric_detail")
+            run("hd_geometry.multiscale_consensus")
+        if not (out / "g4.npz").is_file():
+            run("gaussian.optimize_gaussians", "g4", 5200, 1120, "g3", 2, "sharp")
+            _sync_round(
+                out,
+                sync_dir,
+                ("g4_mid.npz", "g4_q3.npz", "g4.npz", "g4_loss.json", "g4_mid", "g4_q3", "g4"),
+            )
+        tag = _pick_dev_best(out, ("g4_mid", "g4_q3", "g4"))
+    elif mode in ("pro", "hdr"):
         if not (out / "g1.npz").is_file() or not (out / "g1_grad.npy").is_file():
             run("gaussian.optimize_gaussians", "g1", 2600, 560, "none", 0, mode)
             _sync_round(out, sync_dir, ("g1.npz", "g1_grad.npy", "g1_loss.json", "g1"))
@@ -159,11 +194,11 @@ def train(base, model, out, mode="baseline", prep_from=None, sync_dir=None):
     run("evaluation.project_textures", base, layout.texture, "test", "--images")
     run("evaluation.evaluate_checkpoint", tag, "test")
     run("evaluation.evaluate_gs_depth", tag, "test")
-    if mode == "hdr":
+    if mode in ("hdr", "sharp"):
         run("evaluation.evaluate_hdr", tag, "test")
     run("visualization.camera_paths", tag)
     run("visualization.render_off_trajectory", tag)
-    if mode in ("pro", "hdr"):
+    if mode in ("pro", "hdr", "sharp"):
         run("hd_geometry.extract_mesh", tag)
     run("visualization.export_gaussian_viewer", tag, "model", "html")
     from room_recon.visualization.render_tour import movie

@@ -188,12 +188,17 @@ def _resize_sh(params, sh_degree):
 
 def optimize(tag, N, w, base="none", sh=0, mode="baseline"):
     geolock = mode == "geolock"
-    hdr_mode = mode == "hdr"
-    pro = mode in ("pro", "hdr")
+    sharp = mode == "sharp"
+    hdr_mode = mode in ("hdr", "sharp")
+    pro = mode in ("pro", "hdr", "sharp")
     use_geo = geolock or pro
 
     v = read(paths.out / "views.json")
-    if pro:
+    if sharp:
+        # Sharp mode uses only the 327 crisp central-fisheye views (skips softer fisheye-rim proviews).
+        if tag != "g1" and (paths.out / "newviews.json").is_file():
+            v = v + read(paths.out / "newviews.json")
+    elif pro:
         if (paths.out / "newviews.json").is_file():
             v = v + read(paths.out / "newviews.json")
         if tag != "g1" and (paths.out / "proviews.json").is_file():
@@ -246,7 +251,9 @@ def optimize(tag, N, w, base="none", sh=0, mode="baseline"):
     if base != "none":
         rates = [a * 0.58 for a in rates]
     if tag == "g4":
-        if pro:
+        if sharp:
+            rates = [0.00012, 0.0028, 0.0010, 0.014, 0.0030, 0.00085, 0.0024, 0.00011]
+        elif pro:
             rates = [0.00010, 0.0024, 0.0009, 0.012, 0.0026, 0.00075, 0.0024 if hdr_mode else 0.0028, 0.00010]
         else:
             rates = [0.00012, 0.0028, 0.001, 0.014, 0.003, 0.00085, 0.0035, 0.00012]
@@ -315,7 +322,11 @@ def optimize(tag, N, w, base="none", sh=0, mode="baseline"):
             col = out[:, :, :3] * s[:3].exp() + s[3:]
         keep = masks[j]
 
-        if pro:
+        if sharp:
+            # Pure crisp high-frequency L1 + 7x7 RGB SSIM without 15x15 blur or Huber edge softening.
+            rgb_abs = (col - gt).abs().mean(2)
+            loss = (keep * (0.78 * rgb_abs + 0.22 * (1.0 - ssim_rgb(col, gt, 7)))).mean()
+        elif pro:
             rgb_raw = (col - gt).abs().mean(2)
             rgb_rob = torch.where(rgb_raw < 0.40, rgb_raw, 0.40 + 0.35 * (rgb_raw - 0.40))
             loss = (
@@ -357,8 +368,9 @@ def optimize(tag, N, w, base="none", sh=0, mode="baseline"):
                     loss = loss + 0.08 * aff.mean(0).square().sum()
 
             # Differentiable LiDAR depth locking with glass-penetration outlier guard.
+            w_depth_min = 0.012 if sharp else 0.018
             w_depth = (
-                0.018 + (w_depth_base - 0.018) * 0.5 * (1.0 + math.cos(math.pi * frac))
+                w_depth_min + (w_depth_base - w_depth_min) * 0.5 * (1.0 + math.cos(math.pi * frac))
                 if (pro and tag == "g4")
                 else w_depth_base
             )
@@ -432,7 +444,7 @@ def optimize(tag, N, w, base="none", sh=0, mode="baseline"):
             grad[ids] += g
             cnt[ids] += g > 0
             opt.step()
-            params[1].clamp_(-6.9, -2.55 if pro else -2.38)
+            params[1].clamp_(-6.9, -2.65 if sharp else (-2.55 if pro else -2.38))
             params[3].clamp_(-7, 5)
             params[4].clamp_(-0.12, 1.16)
             poses[:, :3].clamp_(-0.042, 0.042)
@@ -440,7 +452,8 @@ def optimize(tag, N, w, base="none", sh=0, mode="baseline"):
             if hdr_mode:
                 hdr["hdr_log_gamma"].clamp_(math.log(1.5), math.log(3.0))
                 hdr["hdr_beta"].clamp_(0.15, 2.5)
-                hdr["hdr_log_shoulder"].clamp_(-6.0, 1.5)
+                # Keep shoulder <= 0.35 in sharp mode so canonical contrast stays punchy and crisp.
+                hdr["hdr_log_shoulder"].clamp_(-6.0, -0.85 if sharp else 1.5)
                 hdr["hdr_lens_gain"].clamp_(-0.25, 0.25)
                 hdr["hdr_lens_bias"].clamp_(-0.04, 0.04)
             if len(params) > 5:

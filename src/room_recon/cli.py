@@ -115,9 +115,9 @@ def parser():
     output(p)
     p.add_argument(
         "--mode",
-        choices=("baseline", "geolock", "pro", "hdr"),
+        choices=("baseline", "geolock", "pro", "hdr", "sharp"),
         default="baseline",
-        help="Training mode: baseline (SH-1), geolock (M2), pro (M3), or hdr (M4 physical-shutter HDR + mesh).",
+        help="Training mode: baseline (SH-1), geolock (M2), pro (M3), hdr (M4), or sharp (M4.5 high-sharpness HDR + mesh).",
     )
     p.add_argument(
         "--prep-from",
