@@ -433,6 +433,7 @@ aside.checkSide p{font-size:12.5px;line-height:1.65;margin:8px 0 0;color:var(--i
       <div id="tools" role="toolbar" aria-label="三维舞台控制">
         <button id="play" type="button">自动漫游</button>
         <button id="reset" type="button">复位</button>
+        <button id="denoise" type="button" class="active" aria-pressed="true" title="开关边缘保持平滑降噪">降噪</button>
         <button id="minus" type="button" aria-label="缩小视野">−</button>
         <button id="plus" type="button" aria-label="放大视野">＋</button>
         <button id="big" type="button">全屏</button>
@@ -531,7 +532,7 @@ aside.checkSide p{font-size:12.5px;line-height:1.65;margin:8px 0 0;color:var(--i
   <div id="helpBody">
     <h3 id="helpTitle">关于这间会议室 · GeoLock-HDR</h3>
     <p>实时画面来自多视角透视图训练的 GeoLock-HDR 三维高斯模型，在激光雷达几何与可微法向约束基础上结合物理快门线性辐射度建模。</p>
-    <p>三维舞台右下角提供 <b>−1.5 EV 至 +1.5 EV 实时物理曝光滑块</b>，在 WebGL 2 着色器内实时执行线性空间 Reinhard 色调映射。顶部「几何与网格」页签内置封闭水密白模、4K UV 网格、离轨深度图与物理曝光序列。</p>
+    <p>三维舞台使用浮点线性 HDR 帧缓冲累加并执行像素级 Reinhard 色调映射与边缘保持降噪，右下角提供 <b>降噪开关</b> 与 <b>−1.5 EV 至 +1.5 EV 实时曝光滑块</b>。顶部「几何与网格」页签内置封闭水密白模、4K UV 网格、离轨深度图与物理曝光序列。</p>
     <p>鼠标或触控向上滑抬头、向下滑低头、左右滑环视；键盘支持 W A S D 移动、Q / E 升降、R 复位、数字键 1–8 切换预设机位。系统开启减弱动态效果后自动关闭位移与缩放过渡。</p>
     <div class="helpFoot"><button id="close" type="button">关闭</button></div>
   </div>
@@ -626,8 +627,9 @@ const walkLo=isDefaultRoom?[0.22,0.26,0.55]:bb.lo.map((v,i)=>v+Math.min(0.25,bbS
 const walkHi=isDefaultRoom?[3.54,8.01,2.64]:bb.hi.map((v,i)=>v-Math.min(0.25,bbSpan[i]*0.08));
 const hdrCfg=Object.assign({gamma:2.2,beta:1.0,shoulder:0.35,t_ref_ms:10.0,enabled:false},data.hdr||{});
 
-let idx=0,eye,yaw,pitch,fov,worker,program,order,n,busy=false,queued=null,auto=false,ready=false,fail=false,t0=0,pointer=null;
+let idx=0,eye,yaw,pitch,fov,worker,program,postProgram,order,n,busy=false,queued=null,auto=false,ready=false,fail=false,t0=0,pointer=null;
 let testAt=-1,roll=0,ev=0.0,lastCount=0,lastCam=null;
+let sceneTex=null,splatVao=null,postVao=null,fbo=null,fboTex=null,fboW=0,fboH=0,fboFmt=null,useLinearFbo=false,denoiseOn=true;
 let activeTab='room',flightRaf=0,onNextFrameRendered=null,splitRaf=0,currentSplit=50;
 let activeJumpCleanup=null;
 
@@ -636,7 +638,10 @@ function setEv(v){
   ev=bound(Math.round(v*20)/20,-1.5,1.5);
   $('evSlider').value=String(ev);
   $('evVal').textContent=formatEv(ev);
-  if(ready&&!fail&&lastCam&&!$('room').hidden)renderFrame();
+  if(ready&&!fail&&lastCam&&!$('room').hidden){
+    if(fbo&&fboW===c.width&&fboH===c.height)renderPost();
+    else renderFrame();
+  }
 }
 function updateStatus(cam){
   const evTag=Math.abs(ev)>1e-4?' · '+formatEv(ev)+' EV':'';
@@ -706,7 +711,7 @@ names.forEach((name,j)=>{
 function fallback(e){
   fail=true;stop();cancelFlight();c.hidden=true;$('still').hidden=false;
   $('status').textContent='静态预览 · 需要 WebGL 2';
-  for(const s of ['minus','plus','play','evSlider','evReset'])$(s).disabled=true;
+  for(const s of ['minus','plus','play','denoise','evSlider','evReset'])$(s).disabled=true;
   console.warn(String(e));
 }
 function sortWorker(){
@@ -717,7 +722,7 @@ function sortWorker(){
     let n=0;
     for(let i=0,j=0;i<count;i++,j+=3){
       const d=(xyz[j]-e[0])*f[0]+(xyz[j+1]-e[1])*f[1]+(xyz[j+2]-e[2])*f[2];
-      if(d<=.18){depth[i]=-1;continue}
+      if(d<=.22){depth[i]=-1;continue}
       const k=Math.max(0,32767-((d*2500)|0));depth[i]=k;offsets[k]++;n++;
     }
     let start=0;for(let i=0;i<32768;i++){const q=offsets[i];offsets[i]=start;start+=q}
@@ -725,23 +730,92 @@ function sortWorker(){
     postMessage({ids,cam:ev.data},[ids.buffer]);
   };
 }
+function ensureFbo(){
+  if(!fbo||!fboTex||!fboFmt)return false;
+  if(fboW===c.width&&fboH===c.height)return true;
+  gl.activeTexture(gl.TEXTURE1);
+  gl.bindTexture(gl.TEXTURE_2D,fboTex);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+  gl.texImage2D(gl.TEXTURE_2D,0,fboFmt.internal,c.width,c.height,0,gl.RGBA,fboFmt.type,null);
+  gl.bindFramebuffer(gl.FRAMEBUFFER,fbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,fboTex,0);
+  const ok=gl.checkFramebufferStatus(gl.FRAMEBUFFER)===gl.FRAMEBUFFER_COMPLETE;
+  gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+  gl.activeTexture(gl.TEXTURE0);
+  if(!ok){fbo=null;fboFmt=null;useLinearFbo=false;return false}
+  fboW=c.width;fboH=c.height;
+  return true;
+}
+function renderPost(){
+  if(!gl||!postProgram||!fbo||!lastCam||fail)return;
+  gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+  gl.viewport(0,0,c.width,c.height);
+  gl.disable(gl.BLEND);
+  gl.useProgram(postProgram);
+  gl.bindVertexArray(postVao);
+  gl.activeTexture(gl.TEXTURE1);
+  gl.bindTexture(gl.TEXTURE_2D,fboTex);
+  const pl=k=>gl.getUniformLocation(postProgram,k);
+  gl.uniform1i(pl('uTex'),1);
+  gl.uniform1f(pl('uEvMul'),Math.pow(2.0,ev));
+  gl.uniform1f(pl('uGamma'),hdrCfg.gamma||2.2);
+  gl.uniform1f(pl('uShoulder'),hdrCfg.shoulder!=null?hdrCfg.shoulder:0.35);
+  gl.uniform1i(pl('uLinear'),useLinearFbo?1:0);
+  gl.uniform1f(pl('uDenoise'),denoiseOn?0.055:0.0);
+  gl.uniform3f(pl('uBg'),0.929,0.945,0.961);
+  gl.uniform2i(pl('uSize'),c.width,c.height);
+  gl.drawArrays(gl.TRIANGLES,0,3);
+  gl.bindVertexArray(splatVao);
+  gl.activeTexture(gl.TEXTURE0);
+  gl.enable(gl.BLEND);
+  if(gl.getError()!==gl.NO_ERROR){fallback('graphics error');return}
+  updateStatus(lastCam);
+}
 function renderFrame(){
   if(!gl||!program||!lastCam||fail)return;
   const cam=lastCam;
+  const hasFbo=ensureFbo();
+  gl.bindFramebuffer(gl.FRAMEBUFFER,hasFbo?fbo:null);
   gl.viewport(0,0,c.width,c.height);
-  gl.clearColor(0.929,0.945,0.961,1.0);
+  if(hasFbo)gl.clearColor(0,0,0,0);
+  else gl.clearColor(0.06,0.08,0.10,1.0);
   gl.clear(gl.COLOR_BUFFER_BIT);
+  gl.enable(gl.BLEND);
+  gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
+  gl.useProgram(program);
+  gl.bindVertexArray(splatVao);
+  gl.activeTexture(gl.TEXTURE0);
+  gl.bindTexture(gl.TEXTURE_2D,sceneTex);
   const loc=k=>gl.getUniformLocation(program,k);
+  gl.uniform1i(loc('scene'),0);
   for(const k of ['eye','fw','rt','up'])gl.uniform3fv(loc(k),cam[k]);
   gl.uniform2f(loc('halfWH'),c.width/2,c.height/2);
   gl.uniform1f(loc('focal'),(cam.test?Math.min(c.width,c.height*4/3):Math.max(c.width,c.height*1.18))/2/Math.tan(cam.fov*Math.PI/360));
-  gl.uniform1f(loc('uEvMul'),Math.pow(2.0,ev));
+  gl.uniform1f(loc('uEvMul'),hasFbo?1.0:Math.pow(2.0,ev));
   gl.uniform1f(loc('uGamma'),hdrCfg.gamma||2.2);
   gl.uniform1f(loc('uShoulder'),hdrCfg.shoulder!=null?hdrCfg.shoulder:0.35);
+  gl.uniform1i(loc('uLinearOut'),(hasFbo&&useLinearFbo)?1:0);
   gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,lastCount);
-  if(gl.getError()!==gl.NO_ERROR){fallback('graphics error');return}
-  updateStatus(cam);
+  if(hasFbo){
+    renderPost();
+  }else{
+    if(gl.getError()!==gl.NO_ERROR){fallback('graphics error');return}
+    updateStatus(cam);
+  }
   if(onNextFrameRendered){const cb=onNextFrameRendered;onNextFrameRendered=null;cb()}
+}
+function compileProg(vsSrc,fsSrc){
+  const p=gl.createProgram();
+  for(const [t,s] of [[gl.VERTEX_SHADER,vsSrc],[gl.FRAGMENT_SHADER,fsSrc]]){
+    const h=gl.createShader(t);gl.shaderSource(h,s);gl.compileShader(h);
+    if(!gl.getShaderParameter(h,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(h));
+    gl.attachShader(p,h);
+  }
+  gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(p));
+  return p;
 }
 function init(){
   if(!gl)throw Error('WebGL2');
@@ -753,28 +827,35 @@ function init(){
   uniform vec2 halfWH;
   uniform float focal;
   uniform float uEvMul,uGamma,uShoulder;
+  uniform int uLinearOut;
   out vec2 delta;flat out vec4 color;
   vec4 readAt(int j){return texelFetch(scene,ivec2(int(idx%512u)*6+j,int(idx/512u)),0);}
   void main(){
     vec4 v=readAt(0);vec3 p=v.xyz-eye;
     float z=dot(p,fw);float f=focal/z;
     vec2 pix=vec2(dot(p,rt),dot(p,up))*f;
-    if(z<=.18||any(greaterThan(abs(pix),halfWH+vec2(100.)))){gl_Position=vec4(3,3,2,1);return;}
+    if(z<=.22||any(greaterThan(abs(pix),halfWH+vec2(120.)))){gl_Position=vec4(3,3,2,1);return;}
     vec4 q=readAt(1);vec3 s=readAt(2).xyz;
     vec3 t=q.yzw;float w=q.x;
     mat3 R=mat3(1.-2.*(t.y*t.y+t.z*t.z),2.*(t.x*t.y+w*t.z),2.*(t.x*t.z-w*t.y),
     2.*(t.x*t.y-w*t.z),1.-2.*(t.x*t.x+t.z*t.z),2.*(t.y*t.z+w*t.x),
     2.*(t.x*t.z+w*t.y),2.*(t.y*t.z-w*t.x),1.-2.*(t.x*t.x+t.y*t.y));
     vec3 a=(((rt-pix.x/focal*fw)*f)*R)*s,b=(((up-pix.y/focal*fw)*f)*R)*s;
-    float xx=dot(a,a)+.25,xy=dot(a,b),yy=dot(b,b)+.25;
+    float xx=dot(a,a)+.35,xy=dot(a,b),yy=dot(b,b)+.35;
     float l=sqrt(xx),m=xy/l;
+    float radScale=min(1.0,140.0/max(1.0,max(l,sqrt(yy))*3.27));
     vec2 corner=vec2((gl_VertexID&1)==0?-1.:1.,gl_VertexID<2?-1.:1.);
-    delta=corner*3.27;
+    delta=corner*3.27*radScale;
     vec2 off=vec2(l*delta.x,m*delta.x+sqrt(max(.001,yy-m*m))*delta.y);
     gl_Position=vec4((pix+off)/halfWH,0,1);
     vec4 c=readAt(3),d=readAt(4),e=readAt(5);vec3 dir=normalize(p);
     vec3 col=clamp(c.rgb+vec3(dot(vec3(c.w,d.xy),dir),dot(vec3(d.zw,e.x),dir),dot(e.yzw,dir)),0.,1.);
-    if(abs(uEvMul-1.0)>1e-4){
+    if(uLinearOut==1){
+      vec3 cPos=max(col,vec3(1e-4));
+      vec3 linBase=pow(cPos,vec3(uGamma));
+      vec3 denom=max(vec3(1.0)+uShoulder*(vec3(1.0)-linBase),vec3(0.12));
+      col=linBase/denom;
+    }else if(abs(uEvMul-1.0)>1e-4){
       vec3 cPos=max(col,vec3(1e-4));
       vec3 linBase=pow(cPos,vec3(uGamma));
       vec3 denom=max(vec3(1.0)+uShoulder*(vec3(1.0)-linBase),vec3(0.12));
@@ -789,14 +870,81 @@ function init(){
   precision highp float;
   in vec2 delta;flat in vec4 color;out vec4 frag;
   void main(){float a=color.a*exp(-.5*dot(delta,delta));if(a<.00392)discard;frag=vec4(color.rgb*a,a);}`;
-  program=gl.createProgram();
-  for(const [t,s] of [[gl.VERTEX_SHADER,vs],[gl.FRAGMENT_SHADER,fs]]){
-    const h=gl.createShader(t);gl.shaderSource(h,s);gl.compileShader(h);
-    if(!gl.getShaderParameter(h,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(h));
-    gl.attachShader(program,h);
+  const postVs=`#version 300 es
+  void main(){vec2 p=vec2((gl_VertexID&1)==0?-1.:3.,gl_VertexID<2?-1.:3.);gl_Position=vec4(p,0,1);}`;
+  const postFs=`#version 300 es
+  precision highp float;
+  uniform sampler2D uTex;
+  uniform float uEvMul,uGamma,uShoulder,uDenoise;
+  uniform int uLinear;
+  uniform vec3 uBg;
+  uniform ivec2 uSize;
+  out vec4 frag;
+  vec3 fetchDisp(ivec2 xy){
+    xy=clamp(xy,ivec2(0),uSize-1);
+    vec4 acc=texelFetch(uTex,xy,0);
+    float a=clamp(acc.a,0.0,1.0);
+    vec3 rgb=acc.rgb;
+    if(a>0.20&&a<0.999)rgb=rgb/a;
+    vec3 col;
+    if(uLinear==1){
+      vec3 exposed=max(rgb*uEvMul,vec3(1e-5));
+      vec3 tm=exposed*(1.0+uShoulder)/(vec3(1.0)+uShoulder*exposed);
+      col=clamp(pow(tm,vec3(1.0/uGamma)),0.0,1.0);
+    }else{
+      col=clamp(rgb,0.0,1.0);
+      if(abs(uEvMul-1.0)>1e-4){
+        vec3 cPos=max(col,vec3(1e-4));
+        vec3 linBase=pow(cPos,vec3(uGamma));
+        vec3 denom=max(vec3(1.0)+uShoulder*(vec3(1.0)-linBase),vec3(0.12));
+        vec3 exposed=max((linBase/denom)*uEvMul,vec3(1e-5));
+        vec3 tm=exposed*(1.0+uShoulder)/(vec3(1.0)+uShoulder*exposed);
+        col=clamp(pow(tm,vec3(1.0/uGamma)),0.0,1.0);
+      }
+    }
+    return mix(uBg,col,smoothstep(0.0,0.20,a));
   }
-  gl.linkProgram(program);if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));
+  void main(){
+    ivec2 p=ivec2(gl_FragCoord.xy);
+    vec3 center=fetchDisp(p);
+    if(uDenoise<=0.001){frag=vec4(center,1.0);return;}
+    vec3 sum=center;float wsum=1.0;
+    float invR2=1.0/(2.0*uDenoise*uDenoise);
+    for(int dy=-2;dy<=2;dy++){
+      for(int dx=-2;dx<=2;dx++){
+        if(dx==0&&dy==0)continue;
+        vec3 s=fetchDisp(p+ivec2(dx,dy));
+        vec3 df=s-center;
+        float w=exp(-dot(df,df)*invR2)*exp(-float(dx*dx+dy*dy)/5.12);
+        sum+=s*w;wsum+=w;
+      }
+    }
+    frag=vec4(sum/wsum,1.0);
+  }`;
+  program=compileProg(vs,fs);
+  postProgram=compileProg(postVs,postFs);
   gl.useProgram(program);gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);gl.disable(gl.DEPTH_TEST);
+
+  /* Probe floating-point linear-HDR FBO (RGBA16F -> RGBA32F -> RGBA8 fallback) */
+  const hasFloat=!!gl.getExtension('EXT_color_buffer_float');
+  const hasHalf=hasFloat||!!gl.getExtension('EXT_color_buffer_half_float');
+  const candidates=[];
+  if(hasHalf)candidates.push({internal:gl.RGBA16F,type:gl.HALF_FLOAT,linear:true});
+  if(hasFloat)candidates.push({internal:gl.RGBA32F,type:gl.FLOAT,linear:true});
+  candidates.push({internal:gl.RGBA8,type:gl.UNSIGNED_BYTE,linear:false});
+  fbo=gl.createFramebuffer();fboTex=gl.createTexture();
+  gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,fboTex);
+  for(const cand of candidates){
+    gl.texImage2D(gl.TEXTURE_2D,0,cand.internal,4,4,0,gl.RGBA,cand.type,null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER,fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,fboTex,0);
+    if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)===gl.FRAMEBUFFER_COMPLETE){
+      fboFmt=cand;useLinearFbo=cand.linear;break;
+    }
+  }
+  gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+  if(!fboFmt){gl.deleteFramebuffer(fbo);gl.deleteTexture(fboTex);fbo=null;fboTex=null}
+
   const raw=atob('/*GAUSSIANS*/');n=raw.length/26;
   const rows=Math.ceil(n/512),tex=new Float32Array(rows*512*24),xyz=new Float32Array(n*3);
   for(let i=0;i<n;i++){
@@ -811,10 +959,15 @@ function init(){
     for(let j=0;j<4;j++)tex[b+j+4]=(get(j+9)-128)/Math.sqrt(len);
     for(let j=0;j<9;j++)tex[b+j+15]=(get(j+17)-128)/350;
   }
-  gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());
+  gl.activeTexture(gl.TEXTURE0);
+  sceneTex=gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D,sceneTex);
   gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
   gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
   gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA32F,3072,rows,0,gl.RGBA,gl.FLOAT,tex);
+  splatVao=gl.createVertexArray();
+  postVao=gl.createVertexArray();
+  gl.bindVertexArray(splatVao);
   order=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,order);
   gl.enableVertexAttribArray(0);gl.vertexAttribIPointer(0,1,gl.UNSIGNED_INT,4,0);gl.vertexAttribDivisor(0,1);
   $('counter').textContent=n.toLocaleString('en-US')+' GAUSSIANS'+(hdrCfg.enabled?' · HDR':'');
@@ -822,7 +975,10 @@ function init(){
   worker.onerror=e=>fallback(e.message);worker.postMessage({xyz},[xyz.buffer]);
   worker.onmessage=e=>{
     const {ids,cam}=e.data;
-    busy=false;gl.bufferData(gl.ARRAY_BUFFER,ids,gl.DYNAMIC_DRAW);
+    busy=false;
+    gl.bindVertexArray(splatVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER,order);
+    gl.bufferData(gl.ARRAY_BUFFER,ids,gl.DYNAMIC_DRAW);
     lastCount=ids.length;lastCam=cam;ready=true;
     renderFrame();
     if(queued){worker.postMessage(queued);busy=true;queued=null}
@@ -874,6 +1030,15 @@ $('reset').onclick=()=>{
 $('big').onclick=()=>{if(document.fullscreenElement)document.exitFullscreen();else document.documentElement.requestFullscreen().catch(()=>{})};
 $('evSlider').oninput=e=>setEv(+e.target.value);
 $('evReset').onclick=()=>setEv(0);
+$('denoise').onclick=()=>{
+  denoiseOn=!denoiseOn;
+  $('denoise').classList.toggle('active',denoiseOn);
+  $('denoise').setAttribute('aria-pressed',String(denoiseOn));
+  if(ready&&!fail&&lastCam&&!$('room').hidden){
+    if(fbo&&fboW===c.width&&fboH===c.height)renderPost();
+    else renderFrame();
+  }
+};
 
 /* Fixed natural pointer drag: right -> look right, up -> look up, down -> look down */
 c.onpointerdown=e=>{stop();cancelFlight();if(activeJumpCleanup)activeJumpCleanup();pointer=e;c.setPointerCapture(e.pointerId)};

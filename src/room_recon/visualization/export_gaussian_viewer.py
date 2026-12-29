@@ -92,6 +92,23 @@ def _find_first_existing(candidates):
     return None
 
 
+def _prune_viewer_floaters(x, logs, alpha):
+    """Conservatively remove isolated airborne specks, huge low-alpha haze, and needle outliers."""
+    scales = np.exp(logs.astype(np.float64))
+    max_s = scales.max(1)
+    min_s = np.maximum(scales.min(1), 1e-6)
+    aspect = max_s / min_s
+    drop = ((max_s > 0.045) & (alpha < 0.22)) | ((aspect > 28.0) & (max_s > 0.022) & (alpha < 0.45))
+    try:
+        from scipy.spatial import cKDTree
+
+        d5 = cKDTree(x.astype(np.float64)).query(x.astype(np.float64), k=6, workers=-1)[0][:, 5]
+        drop |= ((d5 > 0.08) & (alpha < 0.50)) | ((d5 > 0.055) & (alpha < 0.22))
+    except Exception:
+        pass
+    return ~drop
+
+
 def export(tag):
     pars = load(tag)[0]
     assert len(pars) == 6
@@ -104,6 +121,8 @@ def export(tag):
     alpha = 0.995 / (1 + np.exp(-op))
     keep = alpha > 0.012
     x, logs, q, alpha, rgb, sh = [v[keep] for v in (x, logs, q, alpha, rgb, sh)]
+    clean_mask = _prune_viewer_floaters(x, logs, alpha)
+    x, logs, q, alpha, rgb, sh = [v[clean_mask] for v in (x, logs, q, alpha, rgb, sh)]
     if lin:
         rgb, sh = _linear_to_canonical_srgb(rgb, sh, hdr)
 
