@@ -14,15 +14,24 @@
 ├── requirements*.txt            CPU 与 GPU 环境的锁定版本
 ├── configs/mapanything/          模型配置、权重版本和 SHA-256
 ├── third_party/mapanything/      上游源码、许可与配色资源
+├── docs/
+│   ├── migration.md             旧文件名与模块迁移对照表
+│   └── EXPERIMENTS.md           受控消融、水密网格、跨序列与闭环实验报告
+├── notebooks/
+│   └── colab_a100_m1_m2.ipynb   Google Colab A100 全流程与实验复现笔记本
 ├── src/room_recon/
 │   ├── cli.py                   参数解析与输入校验
 │   ├── runtime.py               各阶段的输入、输出与进程隔离
 │   ├── sensor/                  解码、时钟同步、选帧、雷达里程计与跨段标定
 │   ├── feedforward/             视图划分、A/B 推理、TSDF 融合与 E 扩展
-│   ├── hd_geometry/             840 px 推理、位姿回灌、MLS、细节筛选与共识
-│   ├── gaussian/                CUDA 光栅化、训练、梯度分裂与检查点
-│   ├── evaluation/              留出评测、消融、标定稳定性与快照复核
-│   └── visualization/           点云与高斯查看器、相机轨迹和视频渲染
+│   ├── hd_geometry/             840 px 推理、位姿回灌、MLS、水密网格与 4K UV 烘焙
+│   │   └── bake_uv_mesh.py      网格减面、UV 展开与 4K 纹理及 GLB 烘焙
+│   ├── gaussian/                CUDA 线性辐射光栅化、HDR 建模、训练与梯度分裂
+│   │   └── highres_views.py     1600 px 原生高分辨视角抽取
+│   ├── evaluation/              留出评测、LPIPS、消融、标定稳定性与快照复核
+│   │   └── evaluate_lpips.py    全量 RGB、LPIPS、清晰度与离轨多视角深度一致性评测
+│   ├── experiments/             104938 跨序列泛化与 A/B 闭环 3DGS 初始化基准
+│   └── visualization/           HDR 交互式 WebGL 查看器、相机轨迹与超采样漫游渲染
 ├── tests/                       包导入、命令帮助与外部数据回归
 └── video/room-tour.mp4          唯一随库发布的成片
 ```
@@ -85,6 +94,36 @@ $run = "work/cache-run"
 ```powershell
 & $rr train --run $run --model weights --out work/hd-run
 ```
+
+Linux 与 Google Colab A100 同样支持完整训练与视频渲染。`room-recon build-cuda --arch auto` 会按当前显卡自动编译 `libsplat.so` 并检查前向和反向梯度，视频编码器在无 `h264_nvenc` 时自动回退到 `libx264`。
+
+`room-recon train --mode` 支持 10 种训练模式，覆盖完整升级路径与单因素对照：
+
+- `baseline`、`geolock`、`pro`、`hdr`、`sharp` 依次对应 M1 基线、M2 几何锁死、M3 多视角平面门控 2 阶球谐、M4 物理快门 HDR 与 M4.5 两轮分裂精修。
+- `ablate_depth`、`ablate_sh2_gated`、`ablate_hdr_only` 用于严格单因素消融，独立隔离深度约束、平面门控 2 阶球谐与物理快门建模。
+- `linear_hdr` 在 CUDA 光栅化核内直接执行正值线性辐射累积，叠加可微面元法向一致性与 SpotLess 残差加权，将留出深度 `<= 5 cm` 精度推升至 `89.53%`、中位误差降至 `1.28 cm`、物理 HDR LPIPS 降至 `0.16361`。
+- `ultra` 结合 `highres_views.py` 抽取的原生 `1600 px` 视图与 AbsGS 梯度分裂进行高分辨训练，并支持通过 `--prep-from` 复用前序几何准备结果、通过 `--sync-dir` 按轮同步与断点续训。
+
+离线交互式 WebGL 2 查看器 `01_高斯漫游.html` 已升级支持动态紧致包围盒、`-1.5 EV` 至 `+1.5 EV` 实时物理曝光滑块、在线 Reinhard 色调映射以及第三页签几何与网格画廊，自动嵌入水密 Clay、4K UV 烘焙对照、HDR 曝光序列与离轨深度图。
+
+```bash
+room-recon build-cuda --arch auto
+room-recon train --run work/raw-run --model weights --mode geolock --out work/hd-geolock
+room-recon train --run work/raw-run --model weights --mode pro --out work/hd-pro
+room-recon train --run work/raw-run --model weights --mode hdr --prep-from work/hd-pro --out work/hd-hdr
+room-recon train --run work/raw-run --model weights --mode linear_hdr --prep-from work/hd-pro --out work/hd-linear-hdr
+room-recon train --run work/raw-run --model weights --mode ultra --prep-from work/hd-pro --sync-dir work/sync-ultra --out work/hd-ultra
+room-recon evaluate-lpips --run work/raw-run --checkpoint work/hd-linear-hdr/g4_q3.npz --out work/lpips_eval.json
+room-recon extract-mesh --run work/raw-run --checkpoint work/hd-linear-hdr/g4_q3.npz --ev 0.25 --out work/mesh
+room-recon bake-uv-mesh --mesh work/mesh/Room_Mesh.ply --checkpoint work/hd-linear-hdr/g4_q3.npz --target-tris 120000 --tex-size 4096 --ev 0.25 --out work/uv4k
+room-recon benchmark-104938 --run work/raw-run --out work/benchmark-104938
+room-recon closed-loop-ab --run work/raw-run --prep-from work/hd-hdr --out work/closed-loop-ab
+room-recon render-tour --checkpoint work/hd-linear-hdr/g4_q3.npz --cloud work/raw-run/clouds/E_expanded.ply --ss 2 --blur 0.20 --ev 0.25 --out work/room-tour-aa.mp4
+room-recon compare-tours --left work/hd-run/g4_mid.npz --right work/hd-linear-hdr/g4_q3.npz --ss 2 --blur 0.20 --right-ev 0.25 --out work/cmp
+room-recon compare-grid --checkpoints work/hd-run/g4_mid.npz work/hd-geolock/g4_mid.npz work/hd-pro/g4_q3.npz work/hd-hdr/g4_q3.npz work/hd-linear-hdr/g4_q3.npz --labels M1 M2 M3 M4 LinearHDR --ev-shift 0.25 --out work/grid
+```
+
+完整数据表、单因素消融结论、水密网格精度、序列 `104938` 泛化结果与闭环初始化曲线见 [完整实验与消融报告](docs/EXPERIMENTS.md)。Colab A100 一键实验笔记本位于 [colab_a100_m1_m2.ipynb](notebooks/colab_a100_m1_m2.ipynb)。
 
 训练工作目录保留 `g4_mid.npz`，成品位于 `work/hd-run/generated/`，包括 `HD_metric.ply`、`HD_mls.ply`、`HD_consensus.ply`、`Room_GS.ply`、离线漫游页面与 `room-tour.mp4`。量测使用米制点云，三维高斯用于外观渲染。
 

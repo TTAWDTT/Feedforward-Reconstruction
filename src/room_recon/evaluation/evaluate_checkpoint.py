@@ -8,15 +8,20 @@ import torch
 
 from room_recon.evaluation.heldout_photos import RADIUS, render, structural
 from room_recon.evaluation.heldout_photos import F as focal
-from room_recon.gaussian.checkpoints import load
+from room_recon.gaussian.checkpoints import load, load_meta
 from room_recon.gaussian.cuda_rasterizer import T, splat
+from room_recon.gaussian.hdr_model import init_hdr_params, is_linear_hdr, render_display_rgb
 from room_recon.runtime import paths
 from room_recon.sensor.decode_capture import read, save
 from room_recon.visualization.point_cloud_renderer import loadply
 
 
 def scores(tag, phase="test", *, images=True, checkpoint=None):
-    params = load(checkpoint or tag)[0]
+    ckpt_ref = checkpoint or tag
+    params = load(ckpt_ref)[0]
+    meta = load_meta(ckpt_ref)
+    hdr = init_hdr_params(float(meta["hdr_t_ref"].item()), meta=meta) if "hdr_log_gamma" in meta else None
+    lin = is_linear_hdr(meta)
     x, c = loadply(paths.base / "clouds/E_expanded.ply")
     cams = read(paths.holdout / (phase + "_camera.json"))
     refs = np.load(paths.holdout / (phase + "_ref.npz"))["rgb"]
@@ -45,7 +50,8 @@ def scores(tag, phase="test", *, images=True, checkpoint=None):
             projected_mae=float(a[2 * j + 1]["mae"]),
             projected_ssim=float(a[2 * j + 1]["ssim"]),
         )
-        frame = splat(params, T(cam), 504, 378, focal)[0][:, :, :3]
+        frame = splat(params, T(cam), 504, 378, focal, linear_radiance=lin)[0][:, :, :3]
+        frame = render_display_rgb(frame, hdr=hdr)
         actual = torch.clamp(frame * 255 + 0.5, 0, 255).byte().cpu().numpy()
         raw.append(actual)
         for im, k in [(old, "E"), (actual, "GS")]:

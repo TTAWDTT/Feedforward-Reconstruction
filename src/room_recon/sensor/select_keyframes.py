@@ -52,6 +52,17 @@ def choose(id, interval):
     return np.c_[ix, times[ix], s[ix]]
 
 
+def _vfr_args():
+    """Use -fps_mode vfr on FFmpeg >= 5.1 and -vsync vfr on FFmpeg 4.x (e.g. Ubuntu 22.04 / Colab)."""
+    try:
+        out = sp.check_output(["ffmpeg", "-hide_banner", "-h"], text=True, stderr=sp.DEVNULL)
+        if "-fps_mode" in out:
+            return ["-fps_mode", "vfr"]
+    except (OSError, sp.SubprocessError):
+        pass
+    return ["-vsync", "vfr"]
+
+
 def extract(id, interval=1.0, width=2560):
     d = data(id)
     out = d / "raw"
@@ -60,6 +71,7 @@ def extract(id, interval=1.0, width=2560):
     np.savetxt(d / "frames.txt", frames, fmt="%d %.6f %.6f")
     terms = ["eq(n\\,%d)" % n for n in frames[:, 0]]
     sel = "+".join("(" + "+".join(terms[i : i + 12]) + ")" for i in range(0, len(terms), 12))
+    vfr = _vfr_args()
     cmd = [
         "ffmpeg",
         "-nostdin",
@@ -83,8 +95,7 @@ def extract(id, interval=1.0, width=2560):
             "2",
             "-threads",
             "3",
-            "-fps_mode",
-            "vfr",
+            *vfr,
             "-start_number",
             "0",
             str(out / f"%03d_{k}.jpg"),

@@ -4,7 +4,8 @@ import time
 
 import numpy as np
 
-from room_recon.gaussian.checkpoints import load
+from room_recon.gaussian import hdr_model
+from room_recon.gaussian.checkpoints import load, load_meta
 from room_recon.visualization.camera_paths import camera, image, shots, unit
 from room_recon.visualization.point_cloud_renderer import loadply
 from room_recon.visualization.point_cloud_renderer import splat as drawpoints
@@ -31,9 +32,48 @@ def opening_coordinates(x, camera_to_world):
     return np.einsum("ij,jk->ik", x - camera_to_world[:3, 3], camera_to_world[:3, :3], optimize=False)
 
 
-def movie(checkpoint, cloud, output):
+def _video_encoder_args():
+    """Use h264_nvenc when supported by FFmpeg + GPU, else fall back cleanly to libx264."""
+    try:
+        encoders = sp.check_output(["ffmpeg", "-hide_banner", "-encoders"], text=True, stderr=sp.DEVNULL)
+        if "h264_nvenc" in encoders:
+            probe = sp.run(
+                [
+                    "ffmpeg",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=c=black:s=64x64:d=0.04",
+                    "-frames:v",
+                    "1",
+                    "-c:v",
+                    "h264_nvenc",
+                    "-f",
+                    "null",
+                    "-",
+                ],
+                stdout=sp.DEVNULL,
+                stderr=sp.DEVNULL,
+            )
+            if probe.returncode == 0:
+                return ["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "16", "-b:v", "0"]
+    except (OSError, sp.SubprocessError):
+        pass
+    return ["-c:v", "libx264", "-preset", "slow", "-crf", "16"]
+
+
+def movie(checkpoint, cloud, output, ss=1, blur=0.32, ev_shift=0.0):
     output.parent.mkdir(exist_ok=True, parents=True)
     params = load(checkpoint)[0]
+    meta = load_meta(checkpoint)
+    hdr = (
+        hdr_model.init_hdr_params(float(meta["hdr_t_ref"].item()), meta=meta)
+        if "hdr_log_gamma" in meta
+        else None
+    )
     x, c = loadply(cloud)
     cmd = [
         "ffmpeg",
@@ -62,29 +102,20 @@ def movie(checkpoint, cloud, output):
         "bt709",
         "-color_trc",
         "bt709",
-        "-c:v",
-        "h264_nvenc",
-        "-preset",
-        "p5",
-        "-rc",
-        "vbr",
-        "-cq",
-        "16",
-        "-b:v",
-        "0",
+        *_video_encoder_args(),
         "-movflags",
         "+faststart",
         str(output),
     ]
     with sp.Popen(cmd, stdin=sp.PIPE) as enc:
         with enc.stdin as stream:
-            write_frames(stream, params, x, c)
+            write_frames(stream, params, x, c, ss=ss, blur=blur, hdr=hdr, ev_shift=ev_shift)
         code = enc.wait()
         if code:
             raise sp.CalledProcessError(code, cmd)
 
 
-def write_frames(stream, params, x, c):
+def write_frames(stream, params, x, c, ss=1, blur=0.32, hdr=None, ev_shift=0.0):
     t = time.time()
     for j in range(len(sequence)):
         old = None
@@ -94,7 +125,7 @@ def write_frames(stream, params, x, c):
                 progress = max(0.0, (progress - 0.58) / 0.42)
             shot = pose(j, progress)
             if j or progress > 0 or k == 0:
-                master = image(params, shot, W, H)
+                master = image(params, shot, W, H, ss=ss, blur=blur, hdr=hdr, ev_shift=ev_shift)
             frame = master.copy()
             if j == 0 and k < 84:
                 if old is None:

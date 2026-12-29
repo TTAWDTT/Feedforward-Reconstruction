@@ -5,7 +5,8 @@ import numpy as np
 import torch
 import torch.nn.functional as fn
 
-from room_recon.gaussian.checkpoints import load
+from room_recon.gaussian import hdr_model
+from room_recon.gaussian.checkpoints import load, load_meta
 from room_recon.gaussian.cuda_rasterizer import T, splat
 from room_recon.runtime import paths
 
@@ -40,10 +41,20 @@ def camera(a, b):
     return T(np.stack([r, u, f, a], 1))
 
 
-def image(params, shot, w, h, ss=1):
+def image(params, shot, w, h, ss=1, blur=0.32, hdr=None, ev_shift=0.0):
     a, b, fov = shot
     m = camera(a, b)
-    s = splat(params, m, w * ss, h * ss, w * ss * 0.5 / np.tan(np.radians(fov / 2)), 0.32)[0][..., :3]
+    lin = hdr_model.is_linear_hdr(hdr)
+    s = splat(
+        params,
+        m,
+        w * ss,
+        h * ss,
+        w * ss * 0.5 / np.tan(np.radians(fov / 2)),
+        blur,
+        linear_radiance=lin,
+    )[0][..., :3]
+    s = hdr_model.render_display_rgb(s, hdr=hdr, ev_shift=ev_shift)
     if ss > 1:
         s = fn.avg_pool2d(s.permute(2, 0, 1), ss, ss).permute(1, 2, 0)
     return torch.clamp(s * 255 + 0.5, 0, 255).byte().cpu().numpy()[:, :, ::-1].copy()
@@ -51,10 +62,18 @@ def image(params, shot, w, h, ss=1):
 
 def sheet(name):
     params = load(name)[0]
+    meta = load_meta(name)
+    hdr = (
+        hdr_model.init_hdr_params(float(meta["hdr_t_ref"].item()), meta=meta)
+        if "hdr_log_gamma" in meta
+        else None
+    )
+    out_dir = paths.out / name
+    out_dir.mkdir(parents=True, exist_ok=True)
     ims = []
     for j, s in enumerate(shots):
-        im = image(params, s, 1152, 672)
-        cv2.imwrite(str(paths.out / name / ("s%d.jpg" % j)), im, [cv2.IMWRITE_JPEG_QUALITY, 96])
+        im = image(params, s, 1152, 672, hdr=hdr)
+        cv2.imwrite(str(out_dir / ("s%d.jpg" % j)), im, [cv2.IMWRITE_JPEG_QUALITY, 96])
         a = cv2.resize(im, (360, 210), interpolation=cv2.INTER_AREA)
         cv2.putText(a, str(j), (5, 22), 0, 0.65, (10, 190, 245), 2)
         ims.append(a)
