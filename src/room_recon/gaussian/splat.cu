@@ -12,7 +12,7 @@ __global__ void emit(const G* gs,int n,int w,int h,int* counts,long long *keys,i
  int i=blockIdx.x*256+threadIdx.x;if(i>=n)return;
  G g=gs[i];float det=fmaxf(1e-12f,g.a*g.c-g.b*g.b);
  float f=2*logf(fmaxf(g.o*255.f,1.f))/det;
- float rx=fminf(sqrtf(f*g.c),160.f),ry=fminf(sqrtf(f*g.a),160.f);
+ float rx=fminf(sqrtf(f*g.c),120.f),ry=fminf(sqrtf(f*g.a),120.f);
  int x0=max(0,__float2int_rd((g.u-rx)/B)),x1=min(w-1,__float2int_rd((g.u+rx)/B));
  int y0=max(0,__float2int_rd((g.v-ry)/B)),y1=min(h-1,__float2int_rd((g.v+ry)/B));
  if(!keys){counts[i]=max(0,x1-x0+1)*max(0,y1-y0+1);return;}
