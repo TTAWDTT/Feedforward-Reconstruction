@@ -238,7 +238,7 @@ def html(tag, extra_panels=None):
     default_specs = [
         (
             "UV-4K 纹理网格对照",
-            "Clay 素模 · 高密顶点着色 · 250k UV-4K 烘焙网格 · 3DGS 参考视图四列对照",
+            "Clay 素模 · 高密顶点着色 · 120k UV-4K 烘焙网格 · 3DGS 参考视图四列对照",
             [paths.products / "compare_mesh_vertex_vs_uv4k.jpg", paths.out / "compare_mesh_vertex_vs_uv4k.jpg"],
         ),
         (
