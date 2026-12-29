@@ -640,6 +640,8 @@ def optimize(tag, N, w, base="none", sh=0, mode="baseline"):
             if i % 40 == 0:
                 metrics.append(float(loss))
             if i % 200 == 0 or i + 1 == N:
+                if cpu_offload:
+                    torch.cuda.empty_cache()
                 print(
                     tag,
                     i,
@@ -659,7 +661,11 @@ def optimize(tag, N, w, base="none", sh=0, mode="baseline"):
                     save_meta.update(hdr)
                     print(suffix, "HDR params:", summarize_hdr(hdr), flush=True)
                 archive(suffix, params, aff, poses, meta=save_meta or None)
+                if cpu_offload:
+                    torch.cuda.empty_cache()
                 dev(params, suffix, hdr=hdr)
+                if cpu_offload:
+                    torch.cuda.empty_cache()
     np.save(paths.out / (tag + "_grad.npy"), torch.stack([grad, cnt], 1).cpu().numpy())
     save(paths.out / (tag + "_loss.json"), metrics)
 
